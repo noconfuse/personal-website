@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
-import { DM_Sans, DM_Mono } from 'next/font/google';
+import localFont from 'next/font/local';
+import { Analytics } from '@vercel/analytics/next';
 import { getSiteConfig, type Locale } from '@/config/site';
 import TranslationGuard from '@/components/TranslationGuard';
 import AiChatWidget from '@/components/AiChatWidget';
@@ -7,8 +8,16 @@ import { localeAlternates } from '@/lib/i18n';
 import { buildLayoutMetadata } from '@/lib/locale-layout';
 import '../globals.css';
 
-const sans = DM_Sans({ weight: ['400', '500', '600', '700'], subsets: ['latin'], variable: '--font-sans', display: 'swap' });
-const mono = DM_Mono({ weight: ['400', '500'], subsets: ['latin'], variable: '--font-mono', display: 'swap' });
+// 自托管字体：避免构建时依赖 Google Fonts 网络请求（Vercel 构建曾因此失败）
+const sans = localFont({ src: '../fonts/dm-sans-latin.woff2', weight: '400 700', variable: '--font-sans', display: 'swap' });
+const mono = localFont({
+  src: [
+    { path: '../fonts/dm-mono-400-latin.woff2', weight: '400', style: 'normal' },
+    { path: '../fonts/dm-mono-500-latin.woff2', weight: '500', style: 'normal' },
+  ],
+  variable: '--font-mono',
+  display: 'swap',
+});
 
 export function generateStaticParams(): { lang: Locale }[] {
   return [{ lang: 'zh' }, { lang: 'en' }];
@@ -49,6 +58,7 @@ export default function LangLayout({ children, params }: { children: React.React
         </header></div></div>
         {children}
         <AiChatWidget locale={locale} />
+        <Analytics />
         <footer><div className="wrap"><div className="footer-inner">
           <span className="mono">{config.brand.footer}</span>
           <span className="mono">{config.social.map((item) => item.href ? <a href={item.href} key={item.label}>{item.label}　</a> : <span key={item.label}>{item.label}　</span>)}</span>
