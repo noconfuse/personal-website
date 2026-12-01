@@ -34,9 +34,18 @@ function positiveEnv(name: string, fallback: number): number {
   const value = Number(process.env[name]);
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
 }
-/** 可以用环境变量调宽；默认够日常聊天，挡得住连续烧 token */
-const HOUR_TOKEN_LIMIT = positiveEnv('P9_HOUR_TOKEN_LIMIT', 20_000);
-const DAY_TOKEN_LIMIT = positiveEnv('P9_DAY_TOKEN_LIMIT', 200_000);
+function positiveFloatEnv(name: string, fallback: number): number {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+/**
+ * 输入 token 比输出便宜得多：全额计入会让「你好」也吃掉 4k 系统提示词，
+ * 5 条短消息就撞小时预算。这里按权重折算，输出仍按全额计费。
+ */
+const INPUT_TOKEN_WEIGHT = positiveFloatEnv('P9_INPUT_TOKEN_WEIGHT', 0.25);
+/** 按折算后的计费 token 算：日常聊天宽松，连续生成长代码仍会被挡住 */
+const HOUR_TOKEN_LIMIT = positiveEnv('P9_HOUR_TOKEN_LIMIT', 60_000);
+const DAY_TOKEN_LIMIT = positiveEnv('P9_DAY_TOKEN_LIMIT', 300_000);
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 
@@ -86,10 +95,41 @@ function rateLimitReason(ip: string): 'minute' | 'day' | null {
   return null;
 }
 
-/** extraTokens 用于请求发出前的预估：大上下文别等烧完了才拦 */
-function tokenBudgetExceeded(ip: string, extraTokens = 0): boolean {
-  const usage = sumCharges(getBucket(ip), Date.now());
-  return usage.hour + extraTokens >= HOUR_TOKEN_LIMIT || usage.day + extraTokens >= DAY_TOKEN_LIMIT;
+/** 输出全额、输入按权重折算；这才是真正该拿来预算的成本 */
+function billableTokens(prompt: number, completion: number): number {
+  return Math.ceil(completion + prompt * INPUT_TOKEN_WEIGHT);
+}
+
+/**
+ * 请求发出前的预检：大上下文别等烧完了才拦。
+ * 同时告诉调用方撞的是小时还是日预算，以及最早什么时候恢复。
+ */
+function checkTokenBudget(ip: string, extraTokens = 0): { reason: 'hour' | 'day' | null; retryAt: number } {
+  const bucket = getBucket(ip);
+  const now = Date.now();
+  const usage = sumCharges(bucket, now);
+  const hourStart = now - HOUR_MS;
+  if (usage.day + extraTokens >= DAY_TOKEN_LIMIT) {
+    const oldest = bucket.charges[0]?.at ?? now;
+    return { reason: 'day', retryAt: oldest + DAY_MS };
+  }
+  if (usage.hour + extraTokens >= HOUR_TOKEN_LIMIT) {
+    const oldestHourCharge = bucket.charges.find((charge) => charge.at >= hourStart)?.at ?? now;
+    return { reason: 'hour', retryAt: oldestHourCharge + HOUR_MS };
+  }
+  return { reason: null, retryAt: 0 };
+}
+
+function budgetError(reason: 'hour' | 'day', retryAt: number, locale: 'zh' | 'en'): string {
+  if (reason === 'day') {
+    return locale === 'zh' ? '今天的额度用完了，明天再来找我吧。' : 'Today’s token budget is used up. Come back tomorrow.';
+  }
+  const time = new Date(retryAt).toLocaleTimeString(locale === 'zh' ? 'zh-CN' : 'en-US', {
+    hour: '2-digit', minute: '2-digit', hour12: false,
+  });
+  return locale === 'zh'
+    ? `这一小时的额度用完了，约 ${time} 恢复。`
+    : `The hourly token budget is used up. Back around ${time}.`;
 }
 
 function chargeTokens(ip: string, tokens: number): void {
@@ -530,12 +570,11 @@ export async function POST(request: NextRequest) {
     ...history,
   ];
 
-  // 先把这次请求自带的输入 token 算进预检，避免超大上下文一口气吃完日预算
+  // 输入按权重折算后做预检，避免超大上下文一口气吃完预算
   const promptTokens = estimateTokens(systemPrompt) + estimateTokens(compactSummary) + totalTokens;
-  if (tokenBudgetExceeded(ip, promptTokens)) {
-    return Response.json({
-      error: locale === 'zh' ? '今天的额度用完了，明天再来找我吧。' : 'Today’s token budget is used up. Come back tomorrow.',
-    }, { status: 429 });
+  const budget = checkTokenBudget(ip, Math.ceil(promptTokens * INPUT_TOKEN_WEIGHT));
+  if (budget.reason) {
+    return Response.json({ error: budgetError(budget.reason, budget.retryAt, locale) }, { status: 429 });
   }
   acquireSlot(ip);
 
@@ -568,12 +607,9 @@ export async function POST(request: NextRequest) {
         // eslint-disable-next-line no-constant-condition
         while (true) {
           // 上一轮可能刚把额度用完，别再开一轮烧钱
-          if (tokenBudgetExceeded(ip)) {
-            send({
-              __error: locale === 'zh'
-                ? '这一小时的额度用完了，稍后再找我，明天会重新算。'
-                : 'The hourly token budget is used up. Try again later; it resets tomorrow.',
-            });
+          const roundBudget = checkTokenBudget(ip);
+          if (roundBudget.reason) {
+            send({ __error: budgetError(roundBudget.reason, roundBudget.retryAt, locale) });
             break;
           }
           let roundEmitted = false;
@@ -592,8 +628,9 @@ export async function POST(request: NextRequest) {
             send({ __error: locale === 'zh' ? '我这个「我」暂时断线了，稍后再试试。' : 'Connection lost. Please try again.' });
             break;
           }
-          // 上游给了真实用量就按真实用量记账；没给至少把输出文字算上，别白嫖
-          chargeTokens(ip, turn.usage.prompt + turn.usage.completion || estimateTokens(turn.content));
+          // 上游给了真实用量就按真实用量折算；没给至少把输出文字算上，别白嫖
+          const used = turn.usage.prompt + turn.usage.completion;
+          chargeTokens(ip, used > 0 ? billableTokens(turn.usage.prompt, turn.usage.completion) : estimateTokens(turn.content));
 
           if (turn.toolCalls.length && round < MAX_TOOL_ROUNDS) {
             // 工具真的调用了，之前缓冲的开场白可以放出来
