@@ -156,7 +156,7 @@ const zh = {
       'Match the visitor\'s language: Chinese in, Chinese out; English in, English out.',
     ].join('\n'),
     robotGreeting: '我在。我是 P-9，鹿码人留下的陪护机。你需要什么？',
-    robotSuggestions: ['这里还有多少电？', '那艘船来过几次？', '箱子里的钥匙是做什么的？', '你还能帮我做什么？'],
+    robotSuggestions: ['这里还有多少电？', '放首歌听听', '帮我写个程序，让屏幕下雪', '你还能帮我做什么？'],
     homeSection: {
       title: '直接和我聊',
       count: '03 / TALK TO ME',
@@ -289,7 +289,7 @@ const en: typeof zh = {
       'Match the visitor\'s language: Chinese in, Chinese out; English in, English out.',
     ].join('\n'),
     robotGreeting: 'I am here. P-9, the caretaker unit 鹿码人 left behind. What do you need?',
-    robotSuggestions: ['How much power is left?', 'How many times has the boat come?', 'What is the key in the lockbox for?', 'What else can you do?'],
+    robotSuggestions: ['How much power is left?', 'Put some music on', 'Write a program that makes the screen snow', 'What else can you do?'],
     homeSection: {
       title: 'Talk to me directly',
       count: '03 / TALK TO ME',

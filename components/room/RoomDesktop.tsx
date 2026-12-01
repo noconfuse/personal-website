@@ -25,6 +25,8 @@ import {
 import type { RoomState, BoatChoice } from './room-state';
 import { POWER_CRITICAL, applyBoatChoice, canOperateRobot, consumePower, markDiscovered } from './room-state';
 import { parseArticle } from './article';
+import { subscribePcCommands } from './pc-bus';
+import type { PcCommand } from '@/lib/room-bus';
 
 type Work = { title: string; year: string; description: string; tags: string[]; link?: string; github?: string; content?: string };
 type Post = { title: string; date: string; description: string; readingTime: string; tags: string[]; content: string };
@@ -46,12 +48,25 @@ type ContextMenu =
 
 const DESKTOP_IDS: AppId[] = ['explorer', 'browser', 'editor', 'cocos', 'trae', 'codex', 'robot', 'mines', 'music'];
 const ALL_IDS: AppId[] = [...DESKTOP_IDS, 'web'];
+/** 八个方向的拖拽把手 */
+const RESIZE_DIRS = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'] as const;
 const WINDOW_W: Record<AppId, number> = {
   explorer: 720, browser: 820, editor: 780, cocos: 560, trae: 560, codex: 560, robot: 620, mines: 420, music: 600, web: 860,
 };
 const WINDOW_H: Record<AppId, number> = {
   explorer: 460, browser: 560, editor: 540, cocos: 380, trae: 380, codex: 380, robot: 560, mines: 480, music: 560, web: 580,
 };
+
+/** 拖边改大小的下限与可视上限（上限和 CSS 的 max-width / max-height 保持一致） */
+const MIN_WIN_W = 320;
+const MIN_WIN_H = 200;
+const maxWinW = () => Math.max(MIN_WIN_W, Math.round(window.innerWidth * 0.94));
+const maxWinH = () => Math.max(MIN_WIN_H, Math.round(window.innerHeight - 84));
+
+const defaultSizes = (): Record<AppId, { w: number; h: number }> => ALL_IDS.reduce((acc, id) => {
+  acc[id] = { w: WINDOW_W[id], h: WINDOW_H[id] };
+  return acc;
+}, {} as Record<AppId, { w: number; h: number }>);
 
 const emptyFlags = (): Record<AppId, boolean> => ALL_IDS.reduce((acc, id) => {
   acc[id] = false;
@@ -140,6 +155,9 @@ const uiText = {
     folderHome: '主页', folderMusic: '音乐', folderArchive: '档案', folderLog: '日志', folderRecycle: '回收站',
     emptyRecycle: '回收站是空的。3088 年没有东西可扔。', noNotice: '没有新通知。船还没来。',
     webNote: '如果站点禁止被嵌入，这里会显示空白；那是站点本身的限制，不是房间断网。',
+    pcNoApp: '这台机器上没有这个程序。',
+    pcRanPage: '页面已经在预览里跑起来了。',
+    pcRanScript: '脚本跑完了，输出在下面。',
   },
   en: {
     start: 'Start', search: 'Search apps, files and settings', searchShort: 'Search', pinned: 'Pinned', shutdown: 'Back to room',
@@ -164,6 +182,9 @@ const uiText = {
     folderHome: 'Home', folderMusic: 'Music', folderArchive: 'Archive', folderLog: 'Log', folderRecycle: 'Recycle Bin',
     emptyRecycle: 'The recycle bin is empty. There is nothing to throw away in 3088.', noNotice: 'No new notifications. The boat has not come yet.',
     webNote: 'If the site refuses to be embedded, this frame stays blank. That is the site’s rule, not the room’s network.',
+    pcNoApp: 'There is no such program on this machine.',
+    pcRanPage: 'The page is running in the preview.',
+    pcRanScript: 'The script finished; output is below.',
   },
 } as const;
 
@@ -402,6 +423,7 @@ export default function RoomDesktop({
   const [openWindows, setOpenWindows] = useState<Record<AppId, boolean>>(() => ({ ...emptyFlags(), browser: true }));
   const [focused, setFocused] = useState<AppId>('browser');
   const [positions, setPositions] = useState<Record<AppId, { x: number; y: number }>>(defaultPositions);
+  const [sizes, setSizes] = useState<Record<AppId, { w: number; h: number }>>(defaultSizes);
   const [startOpen, setStartOpen] = useState(false);
   const [trayPanel, setTrayPanel] = useState<'quick' | 'notice' | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenu | null>(null);
@@ -432,6 +454,17 @@ export default function RoomDesktop({
   const music = useMusic();
   const { tracks, index: trackIndex, playing: musicOn, time: audioTime, duration: audioDuration } = music;
   const dragRef = useRef<{ id: AppId; dx: number; dy: number } | null>(null);
+  const resizeRef = useRef<{
+    id: AppId;
+    /** n/s/e/w 的组合，如 'se' 表示右下角 */
+    dir: string;
+    startX: number;
+    startY: number;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  } | null>(null);
   const gutterRef = useRef<HTMLDivElement | null>(null);
   const [terminalInput, setTerminalInput] = useState('');
   const [terminalLines, setTerminalLines] = useState<OutputLine[]>([]);
@@ -487,6 +520,23 @@ export default function RoomDesktop({
           return next;
         });
       }
+      // 窗口大小同样恢复，但夹回当前屏幕能容纳的范围
+      const sizeEntries = Object.entries(saved.sizes);
+      if (sizeEntries.length) {
+        const maxW = maxWinW();
+        const maxH = maxWinH();
+        setSizes((prev) => {
+          const next = { ...prev };
+          for (const [id, box] of sizeEntries) {
+            if (!(id in next)) continue;
+            next[id as AppId] = {
+              w: Math.min(Math.max(MIN_WIN_W, box.w), maxW),
+              h: Math.min(Math.max(MIN_WIN_H, box.h), maxH),
+            };
+          }
+          return next;
+        });
+      }
     }
     setHydrated(true);
   }, []);
@@ -498,6 +548,7 @@ export default function RoomDesktop({
     snapshotRef.current = {
       open: (Object.keys(openWindows) as AppId[]).filter((id) => openWindows[id]),
       positions,
+      sizes,
       terminal: { cwd: termCwd, unlocked: termUnlocked, history: termHistory, lines: terminalLines.slice(-80) },
       editor: { mode: editorMode, html: htmlCode, robot: robotCode },
       music: { trackIndex: music.index },
@@ -507,7 +558,7 @@ export default function RoomDesktop({
     const pending = snapshotRef.current;
     const timer = window.setTimeout(() => saveDesktop(pending), 250);
     return () => window.clearTimeout(timer);
-  }, [hydrated, openWindows, positions, termCwd, termUnlocked, termHistory, terminalLines, editorMode, htmlCode, robotCode, trackIndex, explorerFolder, browserTab]);
+  }, [hydrated, openWindows, positions, sizes, termCwd, termUnlocked, termHistory, terminalLines, editorMode, htmlCode, robotCode, trackIndex, explorerFolder, browserTab]);
 
   // 关电脑那一刻可能还在防抖窗口里：走之前把最后一步写掉
   useEffect(() => () => {
@@ -525,6 +576,42 @@ export default function RoomDesktop({
 
   useEffect(() => {
     const move = (event: PointerEvent) => {
+      const resize = resizeRef.current;
+      if (resize) {
+        // 拖边改大小：往左/上拖时同时移动窗口，右边/下边保持不动
+        const dx = event.clientX - resize.startX;
+        const dy = event.clientY - resize.startY;
+        let w = resize.w;
+        let h = resize.h;
+        let x = resize.x;
+        let y = resize.y;
+
+        if (resize.dir.includes('e')) w = resize.w + dx;
+        if (resize.dir.includes('s')) h = resize.h + dy;
+        if (resize.dir.includes('w')) {
+          w = resize.w - dx;
+          x = resize.x + dx;
+        }
+        if (resize.dir.includes('n')) {
+          h = resize.h - dy;
+          y = resize.y + dy;
+        }
+
+        // 撞到下限就停住，窗口左/上边不再继续走
+        if (w < MIN_WIN_W) { if (resize.dir.includes('w')) x = resize.x + (resize.w - MIN_WIN_W); w = MIN_WIN_W; }
+        if (h < MIN_WIN_H) { if (resize.dir.includes('n')) y = resize.y + (resize.h - MIN_WIN_H); h = MIN_WIN_H; }
+        w = Math.min(w, maxWinW());
+        h = Math.min(h, maxWinH());
+        x = Math.max(0, Math.min(window.innerWidth - 120, x));
+        y = Math.max(0, Math.min(window.innerHeight - 60, y));
+
+        setSizes((prev) => ({ ...prev, [resize.id]: { w: Math.round(w), h: Math.round(h) } }));
+        if (resize.dir.includes('w') || resize.dir.includes('n')) {
+          setPositions((prev) => ({ ...prev, [resize.id]: { x: Math.round(x), y: Math.round(y) } }));
+        }
+        return;
+      }
+
       const drag = dragRef.current;
       if (!drag) return;
       setPositions((prev) => ({
@@ -535,7 +622,7 @@ export default function RoomDesktop({
         },
       }));
     };
-    const up = () => { dragRef.current = null; };
+    const up = () => { dragRef.current = null; resizeRef.current = null; };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
     return () => {
@@ -617,6 +704,25 @@ export default function RoomDesktop({
     if (maximized[id]) return;
     const pos = positions[id];
     dragRef.current = { id, dx: event.clientX - pos.x, dy: event.clientY - pos.y };
+  };
+
+  /** 从窗口的边或角开始拖大小 */
+  const startResize = (event: ReactPointerEvent, id: AppId, dir: string) => {
+    if (maximized[id]) return;
+    event.stopPropagation();
+    event.preventDefault();
+    setFocused(id);
+    const size = sizes[id];
+    const pos = positions[id];
+    resizeRef.current = {
+      id, dir,
+      startX: event.clientX,
+      startY: event.clientY,
+      x: pos.x,
+      y: pos.y,
+      w: size.w,
+      h: size.h,
+    };
   };
 
   /* ---- 音乐：房间级播放器，桌面只是它的界面 ---- */
@@ -988,8 +1094,9 @@ export default function RoomDesktop({
     room: { power: roomState.power, boatVisits: roomState.boatVisits, date: getRoomDate().zh },
   });
 
-  const runTerminal = () => {
-    const command = terminalInput.trim();
+  /** 真正执行一条终端命令：手敲和 P-9 派下来的走同一条路 */
+  const executeCommand = (raw: string) => {
+    const command = raw.trim();
     if (!command) return;
     const promptLine: OutputLine = { text: `${promptPath(termCwd)} > ${command}`, tone: 'accent' };
     // 编辑器自己的入口：run 交给上面的预览 / 机器人执行
@@ -997,7 +1104,6 @@ export default function RoomDesktop({
       if (editorMode === 'html') runHtml(); else runRobot();
       setTerminalLines((lines) => [...lines, promptLine, { text: editorMode === 'html' ? 'preview ready on file:///3088' : 'robot script queued', tone: 'ok' as const }].slice(-160));
       pushHistory(command);
-      setTerminalInput('');
       return;
     }
     const result = runCommand(command, termContext());
@@ -1009,6 +1115,10 @@ export default function RoomDesktop({
     if (result.cwd) setTermCwd(result.cwd);
     if (result.unlocked) setTermUnlocked(true);
     pushHistory(command);
+  };
+
+  const runTerminal = () => {
+    executeCommand(terminalInput);
     setTerminalInput('');
   };
 
@@ -1468,11 +1578,83 @@ export default function RoomDesktop({
     );
   };
 
+  /* ---- P-9 从对话里操作这台电脑：开应用、放歌、跑命令、写程序并运行 ---- */
+  const pcHandlerRef = useRef<(command: PcCommand) => void>(() => {});
+  pcHandlerRef.current = (command) => {
+    switch (command.type) {
+      case 'pc.open': {
+        // 外部网页浏览器没有地址就是一片白，指到档案浏览器更合理
+        const id = (command.app === 'web' ? 'browser' : command.app) as AppId;
+        if (!ALL_IDS.includes(id)) {
+          notify(t.pcNoApp);
+          return;
+        }
+        openApp(id);
+        break;
+      }
+      case 'pc.close': {
+        const id = command.app as AppId;
+        if (!ALL_IDS.includes(id)) {
+          notify(t.pcNoApp);
+          return;
+        }
+        closeApp(id);
+        break;
+      }
+      case 'pc.music': {
+        if (command.action === 'pause') { pauseMusic(); break; }
+        if (command.action === 'next') { nextTrack(); break; }
+        if (command.action === 'prev') { prevTrack(); break; }
+        if (!canOperateRobot()) { notify(t.lowPower); break; }
+        if (!tracks.length) { notify(t.musicEmpty); break; }
+        if (command.action === 'select') {
+          const index = Math.max(0, Math.floor(Number(command.track ?? 1) - 1));
+          if (index >= tracks.length) { notify(t.musicEmpty); break; }
+          consumePower(0.2);
+          playMusic(index);
+          break;
+        }
+        // play / toggle
+        if (musicOn) { pauseMusic(); break; }
+        if (!currentTrack) { notify(t.musicEmpty); break; }
+        consumePower(0.3);
+        playMusic();
+        break;
+      }
+      case 'pc.terminal':
+        executeCommand(command.command);
+        break;
+      case 'pc.write': {
+        if (!canOperateRobot()) { notify(t.lowPower); return; }
+        const code = command.code;
+        if (command.file === 'robot.js') {
+          setEditorMode('robot');
+          setRobotCode(code);
+          setRobotOutput(onRunRobot(code).join('\n'));
+          notify(t.pcRanScript);
+        } else {
+          setEditorMode('html');
+          setHtmlCode(code);
+          setPreviewHtml(code);
+          notify(t.pcRanPage);
+        }
+        consumePower(0.8);
+        openApp('editor');
+        break;
+      }
+      case 'pc.note':
+        notify(command.text);
+        break;
+    }
+  };
+  useEffect(() => subscribePcCommands((command) => pcHandlerRef.current(command)), []);
+
   const renderWindow = (id: AppId) => {
     const pos = positions[id];
+    const size = sizes[id];
     const rect = maximized[id]
       ? { left: 0, top: 0, width: '100vw', height: 'calc(100vh - 52px)', zIndex: 8 }
-      : { left: pos.x, top: pos.y, width: WINDOW_W[id], height: WINDOW_H[id], zIndex: focused === id ? 7 : 3 };
+      : { left: pos.x, top: pos.y, width: size.w, height: size.h, zIndex: focused === id ? 7 : 3 };
     return (
       <section
         key={id}
@@ -1491,6 +1673,15 @@ export default function RoomDesktop({
           </div>
         </header>
         <div className="win-body">{bodies[id]}</div>
+        {!maximized[id] && RESIZE_DIRS.map((dir) => (
+          <span
+            key={dir}
+            className={`win-resize ${dir}`}
+            onPointerDown={(event) => startResize(event, id, dir)}
+            onDoubleClick={() => setSizes((prev) => ({ ...prev, [id]: { w: WINDOW_W[id], h: WINDOW_H[id] } }))}
+            aria-hidden="true"
+          />
+        ))}
       </section>
     );
   };

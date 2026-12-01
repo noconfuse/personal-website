@@ -115,6 +115,13 @@ function sanitizeRoomContext(input: unknown): RoomContext | undefined {
       };
     }).filter((entry): entry is { at: string; kind: string; target: string; detail: string } => Boolean(entry))
     : undefined;
+  const pcInput = data.pc && typeof data.pc === 'object' ? data.pc as Record<string, unknown> : null;
+  const pc = pcInput ? {
+    musicPlaying: Boolean(pcInput.musicPlaying),
+    track: typeof pcInput.track === 'string' ? pcInput.track.slice(0, 80) : undefined,
+    artist: typeof pcInput.artist === 'string' ? pcInput.artist.slice(0, 60) : undefined,
+    tracks: Math.min(999, Math.max(0, Math.floor(Number(pcInput.tracks) || 0))),
+  } : undefined;
   return {
     day: typeof data.day === 'string' ? data.day.slice(0, 32) : undefined,
     power: clamp(num('power', 0), 0, 100),
@@ -128,6 +135,7 @@ function sanitizeRoomContext(input: unknown): RoomContext | undefined {
     world,
     events,
     logs,
+    pc,
   };
 }
 
@@ -145,9 +153,9 @@ async function upstreamChat(messages: ChatMessage[], stream: boolean, tools: Too
 
 /** 把模型工具调用翻译成前端房间指令，随回答流一起下发 */
 function roomCommandFor(name: string, argsJson: string): Record<string, unknown> | null {
-  let args: Record<string, number>;
+  let args: Record<string, unknown>;
   try {
-    args = JSON.parse(argsJson || '{}') as Record<string, number>;
+    args = JSON.parse(argsJson || '{}') as Record<string, unknown>;
   } catch {
     return null;
   }
@@ -155,11 +163,37 @@ function roomCommandFor(name: string, argsJson: string): Record<string, unknown>
     const value = Number(args[key]);
     return Number.isFinite(value) ? value : fallback;
   };
+  const str = (key: string) => (typeof args[key] === 'string' ? (args[key] as string).trim() : '');
   switch (name) {
     case 'room_light': return { type: 'room.light', level: num('level', 1) };
     case 'room_flicker': return { type: 'room.flicker' };
     case 'robot_turn': return { type: 'robot.turn', degrees: num('degrees', 0) };
     case 'robot_wave': return { type: 'robot.wave' };
+
+    case 'pc_open_app': {
+      const app = str('app');
+      return app ? { type: 'pc.open', app } : null;
+    }
+    case 'pc_close_app': {
+      const app = str('app');
+      return app ? { type: 'pc.close', app } : null;
+    }
+    case 'pc_music': {
+      const allowed = ['play', 'pause', 'toggle', 'next', 'prev', 'select'];
+      const action = str('action');
+      if (!allowed.includes(action)) return null;
+      return { type: 'pc.music', action, track: num('track', 0) || undefined };
+    }
+    case 'pc_terminal': {
+      const command = str('command');
+      return command ? { type: 'pc.terminal', command } : null;
+    }
+    case 'pc_write_program': {
+      const code = typeof args.code === 'string' ? args.code : '';
+      if (!code.trim()) return null;
+      const file = args.file === 'robot.js' ? 'robot.js' : 'index.html';
+      return { type: 'pc.write', file, code, run: args.run !== false };
+    }
     default: return null;
   }
 }

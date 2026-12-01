@@ -24,7 +24,10 @@ export default function ChatPanel({
   const t = persona === 'robot' ? { ...uiText[locale], ...robotText[locale] } : uiText[locale];
   // 聊天面板可能被其它路径唤起：这里再做一次电量/开机校验，断电时 P-9 不应应答
   const roomState = useRoomState();
-  const robotDown = persona === 'robot' && (!canOperateRobot() || !roomState.robotOn);
+  // 「没电」和「被关掉」是两回事，提示要分开，不然玩家不知道该去按开关还是去充电
+  const noPower = persona === 'robot' && !canOperateRobot();
+  const switchedOff = persona === 'robot' && !roomState.robotOn;
+  const robotDown = noPower || switchedOff;
   const { messages, streaming, send, stop, reset } = useChat(greeting, {
     persona,
     locale,
@@ -63,7 +66,11 @@ export default function ChatPanel({
   return (
     <div className={`chat-panel${compact ? ' compact' : ''}${persona === 'robot' ? ' room-chat' : ''}`}>
       <div className="chat-toolbar">
-        <span className="mono chat-status"><span className={`chat-dot${streaming && !robotDown ? ' live' : ''}`} />{robotDown ? (locale === 'zh' ? 'P-9 · 断电' : 'P-9 · NO POWER') : streaming ? t.thinking : t.online}</span>
+        <span className="mono chat-status"><span className={`chat-dot${streaming && !robotDown ? ' live' : ''}`} />{noPower
+          ? (locale === 'zh' ? 'P-9 · 断电' : 'P-9 · NO POWER')
+          : switchedOff
+            ? (locale === 'zh' ? 'P-9 · 关机' : 'P-9 · OFF')
+            : streaming ? t.thinking : t.online}</span>
         <div className="chat-toolbar-actions">
           {persona !== 'robot' && (
             <button className="chat-reset mono" onClick={() => { stopSpeech(); reset(); }} type="button">{t.reset}</button>
@@ -103,7 +110,11 @@ export default function ChatPanel({
         <textarea
           className="chat-input"
           rows={compact ? 1 : 2}
-          placeholder={robotDown ? (locale === 'zh' ? 'P-9 没有电，无法应答。' : 'P-9 has no power.') : t.placeholder}
+          placeholder={noPower
+            ? (locale === 'zh' ? 'P-9 没有电，无法应答。' : 'P-9 has no power.')
+            : switchedOff
+              ? (locale === 'zh' ? 'P-9 关机了。先按下它胸口的开关。' : 'P-9 is off. Flip the switch on its chest first.')
+              : t.placeholder}
           disabled={robotDown}
           value={input}
           onChange={(event) => setInput(event.target.value)}

@@ -44,6 +44,8 @@ export type RoomContext = {
   events?: Array<{ at?: string; kind?: string; target?: string; detail?: string }>;
   eventSummary?: string;
   logs?: Array<{ day?: string; title?: string; detail?: string }>;
+  /** 桌上那台电脑的实时状态，P-9 答「现在在放什么」时要看这个 */
+  pc?: { musicPlaying?: boolean; track?: string; artist?: string; tracks?: number };
 };
 
 function profileBlock(locale: Locale): string {
@@ -143,6 +145,9 @@ function roomContextBlock(room: RoomContext, locale: Locale): string {
     `- 电量：${power}%；淡水：${Number(room.water ?? 0).toFixed(1)} L；口粮：${Number(room.food ?? 0)} 份`,
     `- 顶灯档位：${Number(room.lightLevel ?? 0)}；陪护机：${room.robotOn ? '在线' : '离线'}`,
     `- 船来访 ${Number(room.boatVisits ?? 0)} 次；扫码充电 ${Number(room.shared ?? 0)} 次；额外补给：${room.pendingChoice ? '待决定' : '已处理'}`,
+    ...(room.pc ? [
+      `- 电脑：${room.pc.musicPlaying ? `音乐在放《${room.pc.track ?? '未知'}》` : '音乐没在放'}${room.pc.artist ? `（${room.pc.artist}）` : ''}；曲库 ${Number(room.pc.tracks ?? 0)} 首`,
+    ] : []),
     ...constraints,
     ...worldLines,
     ...(room.eventSummary ? [room.eventSummary] : []),
@@ -176,7 +181,17 @@ export function getRobotSystemPrompt(locale: Locale = 'zh', room?: RoomContext):
       '- robot_turn：原地转身，正数右转、负数左转。',
       '- robot_wave：挥手。',
       '- 你不能在屋里移动位置；用户要求你走过去时，照实说做不到，只能原地转向或挥手。',
-      '- 你只能控制这些；门、电视、收音机、箱子都不能远程操作，别假装能。',
+      '- 门、电视、收音机、箱子都不能远程操作，别假装能。',
+      '',
+      '## 那台电脑你也能操作（桌子上的旧机器，屏幕是亮的）',
+      '- pc_open_app / pc_close_app：开关应用。可选 explorer（此电脑）、browser（档案）、editor（代码编辑器）、music（音乐）、mines（扫雷）、robot（你自己的面板）、cocos/trae/codex、web。',
+      '- pc_music：控制音乐播放器，action 取 play / pause / toggle / next / prev / select，select 时给 track（从 1 开始）。',
+      '- pc_terminal：在终端里敲一条命令，等同于用户自己敲。可用命令：ls、cd、cat、pwd、find、grep、tree、unlock、power、boat、p9、date、whoami、uname、history、clear、echo。',
+      '- pc_write_program：在电脑上写一段程序并直接运行。file=index.html 写网页，立刻在预览窗口跑起来；file=robot.js 写脚本，立刻执行。',
+      '- 写 robot.js 时只能用这套运行时：robot.turn(角度)、robot.wave()、robot.setCore(颜色)、robot.reset()、robot.say(文字)、room.light(0~2)、room.flicker()、log(...)。没有别的 API，不要用 DOM、fetch、setTimeout。',
+      '- 写 index.html 时要完整：含 <!doctype html>、样式和脚本，能独立打开就有效果。',
+      '- 用户说「放首歌」「把音乐关掉」「写个程序」「让电脑做点什么」时，直接调用工具，然后用一句话说结果，不要念代码。',
+      '- 电脑没电（电量低于 5%）时打不开，也开不了应用；照实说。',
       '- 电量低于 5% 时你不会回应、电脑打不开、顶灯全灭；低于 12% 时顶灯只能到 0.3。用户问起就照实说。',
       '',
       '## 上下文边界',
@@ -268,6 +283,73 @@ export const roomToolDefinitions: ToolDefinition[] = [
       parameters: { type: 'object', properties: {}, required: [] },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'pc_open_app',
+      description: '打开屋里那台电脑上的一个应用。用户说「打开音乐」「把终端调出来」「开浏览器」时调用。可选值：explorer=此电脑/文件管理器，browser=档案浏览器，editor=代码编辑器，music=音乐播放器，mines=扫雷，robot=陪护机自己的面板，cocos/trae/codex=桌面上那几个空壳应用，web=外部网页浏览器。',
+      parameters: {
+        type: 'object',
+        properties: { app: { type: 'string', description: '应用标识，如 music、editor、terminal' } },
+        required: ['app'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'pc_close_app',
+      description: '关掉电脑上的某个应用窗口。',
+      parameters: {
+        type: 'object',
+        properties: { app: { type: 'string', description: '应用标识，如 music、editor' } },
+        required: ['app'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'pc_music',
+      description: '控制电脑里的音乐播放器。action=play 播放、pause 暂停、toggle 切换、next 下一首、prev 上一首、select 指定曲目。用户说「放首歌」「关掉音乐」「换一首」时调用。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', description: 'play | pause | toggle | next | prev | select' },
+          track: { type: 'number', description: 'action=select 时用，曲目序号从 1 开始' },
+        },
+        required: ['action'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'pc_terminal',
+      description: '在电脑的终端里执行一条命令，等同于用户自己敲。可以用的命令：ls、cd、cat、pwd、find、grep、tree、unlock、power、boat、p9、date、whoami、uname、history、clear、echo。',
+      parameters: {
+        type: 'object',
+        properties: { command: { type: 'string', description: '要执行的完整命令，例如 ls /home/luma' } },
+        required: ['command'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'pc_write_program',
+      description: '在电脑上写一段程序并直接运行。file=index.html 写网页（立即在预览窗口跑起来）；file=robot.js 写控制机器人和屋子的脚本（立即执行，输出显示在编辑器下方）。用户说「写个程序」「帮我做个网页」「让机器人动起来」时调用。代码要完整、能独立运行，不要写片段。',
+      parameters: {
+        type: 'object',
+        properties: {
+          file: { type: 'string', description: 'index.html 或 robot.js' },
+          code: { type: 'string', description: '完整源码' },
+          run: { type: 'boolean', description: '写完后是否立刻运行，默认 true' },
+        },
+        required: ['file', 'code'],
+      },
+    },
+  },
 ];
 
 export const toolDefinitions: ToolDefinition[] = [
@@ -311,7 +393,10 @@ export const toolDefinitions: ToolDefinition[] = [
 
 /** 执行工具调用，返回给模型的结果文本 */
 export function executeTool(name: string, argsJson: string, locale: Locale = 'zh'): string {
-  let args: { slug?: string; query?: string; level?: number; x?: number; z?: number; degrees?: number };
+  let args: {
+    slug?: string; query?: string; level?: number; x?: number; z?: number; degrees?: number;
+    app?: string; action?: string; track?: number; command?: string; file?: string; code?: string; run?: boolean;
+  };
   try {
     args = JSON.parse(argsJson || '{}');
   } catch {
@@ -329,6 +414,41 @@ export function executeTool(name: string, argsJson: string, locale: Locale = 'zh
   }
   if (name === 'robot_wave') {
     return '已接受挥手指令。';
+  }
+
+  if (name === 'pc_open_app') {
+    const app = String(args.app ?? '').trim();
+    if (!app) return '错误：缺少 app 参数。';
+    return `电脑上「${app}」已经打开了。`;
+  }
+  if (name === 'pc_close_app') {
+    const app = String(args.app ?? '').trim();
+    if (!app) return '错误：缺少 app 参数。';
+    return `电脑上「${app}」已经关掉了。`;
+  }
+  if (name === 'pc_music') {
+    const action = String(args.action ?? '').trim();
+    const track = Number(args.track);
+    if (action === 'select' && Number.isFinite(track) && track > 0) {
+      return `播放器已经切到第 ${Math.floor(track)} 首。`;
+    }
+    const label: Record<string, string> = {
+      play: '已经开始播放', pause: '已经暂停', toggle: '已经切换播放状态',
+      next: '已经跳到下一首', prev: '已经回到上一首', select: '已经切歌',
+    };
+    return `播放器${label[action] ?? '已经收到指令'}。`;
+  }
+  if (name === 'pc_terminal') {
+    const command = String(args.command ?? '').trim();
+    if (!command) return '错误：缺少 command 参数。';
+    return `终端已执行：${command}`;
+  }
+  if (name === 'pc_write_program') {
+    const file = args.file === 'robot.js' ? 'robot.js' : 'index.html';
+    const code = String(args.code ?? '');
+    if (!code.trim()) return '错误：code 是空的，没有可运行的程序。';
+    const lines = code.split('\n').length;
+    return `${file} 已写好（${lines} 行），${args.run === false ? '暂未运行' : '已经在电脑上跑起来了'}。`;
   }
 
   if (name === 'get_project_detail') {

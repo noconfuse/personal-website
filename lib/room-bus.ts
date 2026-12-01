@@ -1,6 +1,27 @@
 'use client';
 
-/** 房间中控指令：终端、AI 对话、未来的自动化都通过同一个总线驱动场景 */
+/**
+ * 房间中控指令：终端、AI 对话、未来的自动化都通过同一个总线驱动场景。
+ *
+ * 分两类：
+ * - `robot.*` / `room.*` / `breaker.*`：屋子本身（灯、机器人动作）
+ * - `pc.*`：房间里那台电脑（开应用、放歌、跑命令、写程序并运行）
+ */
+export type PcAppId =
+  | 'explorer' | 'browser' | 'editor' | 'cocos' | 'trae'
+  | 'codex' | 'robot' | 'mines' | 'music' | 'web';
+
+export type PcCommand =
+  | { type: 'pc.open'; app: PcAppId }
+  | { type: 'pc.close'; app: PcAppId }
+  | { type: 'pc.music'; action: 'play' | 'pause' | 'toggle' | 'next' | 'prev' | 'select'; track?: number }
+  /** 在电脑的终端里跑一条命令，和用户手敲等价 */
+  | { type: 'pc.terminal'; command: string }
+  /** 写一个程序并直接运行：index.html 走预览窗口，robot.js 走机器人脚本运行时 */
+  | { type: 'pc.write'; file: 'index.html' | 'robot.js'; code: string; run?: boolean }
+  /** 在桌面右下角弹一句提示 */
+  | { type: 'pc.note'; text: string };
+
 export type RoomCommand =
   | { type: 'robot.say'; text: string }
   | { type: 'robot.turn'; degrees: number }
@@ -9,9 +30,14 @@ export type RoomCommand =
   | { type: 'robot.reset' }
   | { type: 'room.light'; level: number }
   | { type: 'room.flicker' }
-  | { type: 'breaker.pulse' };
+  | { type: 'breaker.pulse' }
+  | PcCommand;
 
 export function sendRoomCommand(command: RoomCommand): void {
   if (typeof window === 'undefined') return;
   window.dispatchEvent(new CustomEvent('room:command', { detail: command }));
+}
+
+export function isPcCommand(command: RoomCommand): command is PcCommand {
+  return typeof command?.type === 'string' && command.type.startsWith('pc.');
 }

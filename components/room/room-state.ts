@@ -7,6 +7,7 @@
 import { useSyncExternalStore } from 'react';
 import { CLUE_TEXT } from '@/lib/story-clues';
 import { getRoomDate } from './room-date';
+import { getMusicState } from './music-player';
 
 export type LocalizedText = { zh: string; en: string };
 export type RoomLogKind = 'day' | 'boat' | 'choice' | 'power' | 'robot';
@@ -572,6 +573,8 @@ export type RoomContext = {
   /** 更早的事件压缩成一行，避免长会话把上下文撑长 */
   eventSummary?: string;
   logs: Array<{ day: string; title: string; detail: string }>;
+  /** 桌上那台电脑的实时状态：P-9 答「现在在放什么」时要看这个 */
+  pc?: { musicPlaying: boolean; track?: string; artist?: string; tracks: number };
 };
 
 /** 给 P-9 的对话上下文：只摘最近几条，避免把提示词撑长 */
@@ -618,6 +621,16 @@ export function getRoomContext(locale: 'zh' | 'en'): RoomContext {
       detail: locale === 'en' ? event.detail.en : event.detail.zh,
     })),
     eventSummary,
+    pc: (() => {
+      const music = getMusicState();
+      const track = music.tracks[music.index];
+      return {
+        musicPlaying: music.playing,
+        track: track?.title,
+        artist: track?.artist,
+        tracks: music.tracks.length,
+      };
+    })(),
     logs: state.logs.slice(0, 8).map((entry) => ({
       day: entry.day,
       title: locale === 'en' ? entry.title.en : entry.title.zh,

@@ -35,7 +35,8 @@ export default function AiChatWidget({ locale = 'zh' }: { locale?: Locale }) {
 
   return (
     <>
-      {open && <div className="chat-overlay" onClick={() => setOpen(false)} />}
+      {/* P-9 说话时不要遮罩：它要当着你的面去操作那台电脑，你得看得见 */}
+      {open && persona !== 'robot' && <div className="chat-overlay" onClick={() => setOpen(false)} />}
       <div className={`chat-fab-wrap${open ? ' open' : ''}`}>
         {open && (
           <div className="chat-fab-panel">

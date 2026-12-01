@@ -15,6 +15,8 @@ import { buildRoom, CAMERA_POS, type RoomScene } from './build';
 import { createAudioEngine, type AudioEngine } from './audio';
 import { speakText, stopSpeech } from '@/lib/client-tts';
 import type { RoomCommand } from '@/lib/room-bus';
+import { isPcCommand } from '@/lib/room-bus';
+import { clearPcQueue, emitPcCommand } from './pc-bus';
 import { CLUE_BY_HOTSPOT } from '@/lib/story-clues';
 import { parseArticle } from './article';
 import RoomDesktop from './RoomDesktop';
@@ -205,8 +207,30 @@ export default function RoomExperience({
 
   /** 中控指令统一入口：终端、AI 对话、未来自动化都从这里耗电并受限 */
   const applyRoomCommand = useCallback((command: RoomCommand) => {
+    if (!command) return;
+
+    // 电脑指令：P-9 也能操作桌上那台机器，走同一条总线
+    if (isPcCommand(command)) {
+      if (!canUseComputer()) {
+        showRobotNotice(copy.labels.computerDead);
+        return;
+      }
+      // 耗电由电脑那边按具体动作扣（开应用、放歌、跑程序各不相同），这里不重复收
+      if (!openRef.current) {
+        openRef.current = 'computer';
+        setOpen('computer');
+      }
+      emitPcCommand(command);
+      if (command.type === 'pc.write') {
+        recordRoomEvent('control', 'pc.write', { zh: '电脑上写了一段程序并运行。', en: 'A program was written and run on the computer.' });
+      } else if (command.type === 'pc.terminal') {
+        recordRoomEvent('control', 'pc.terminal', { zh: '终端里执行了一条命令。', en: 'A command ran in the terminal.' });
+      }
+      return;
+    }
+
     const control = controlRef.current;
-    if (!command || !control) return;
+    if (!control) return;
     const needsRobot = command.type.startsWith('robot.') || command.type === 'room.flicker';
     if (needsRobot && !robotOnRef.current) {
       showRobotNotice(panels.robot.offline);
@@ -266,7 +290,7 @@ export default function RoomExperience({
         recordRoomEvent('control', 'breaker.signal', { zh: '配电箱的小灯亮了一下。', en: 'The breaker lamp flickered.' });
         break;
     }
-  }, [speak, showRobotNotice, panels.robot.noPower, panels.robot.offline, copy.hud.lowPower]);
+  }, [speak, showRobotNotice, panels.robot.noPower, panels.robot.offline, copy.hud.lowPower, copy.labels.computerDead]);
 
   // 音效引擎：只在浏览器里造，卸载时收干净
   useEffect(() => {
@@ -293,6 +317,8 @@ export default function RoomExperience({
     if (openRef.current) audioRef.current?.close();
     openRef.current = null;
     setOpen(null);
+    // 电脑关了，还没领走的指令就别留着，免得下次开电脑时突然自己动起来
+    clearPcQueue();
   }, []);
 
   /** 和陪护机说话：唤起 AI 聊天悬浮窗；断电或关机时不给入口 */

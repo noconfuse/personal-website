@@ -10,6 +10,8 @@ export type DesktopState = {
   open: string[];
   /** 每个窗口最后停的位置，下次进来还在原地 */
   positions: Record<string, { x: number; y: number }>;
+  /** 每个窗口被拖成多大 */
+  sizes: Record<string, { w: number; h: number }>;
   terminal: { cwd: string; unlocked: boolean; history: string[]; lines: OutputLine[] };
   editor: { mode: 'html' | 'robot'; html: string; robot: string };
   music: { trackIndex: number };
@@ -21,6 +23,7 @@ export function emptyDesktop(): DesktopState {
   return {
     open: [],
     positions: {},
+    sizes: {},
     terminal: { cwd: '/home/luma', unlocked: false, history: [], lines: [] },
     editor: { mode: 'html', html: '', robot: '' },
     music: { trackIndex: 0 },
@@ -52,6 +55,21 @@ function readPositions(input: unknown): Record<string, { x: number; y: number }>
   return out;
 }
 
+/** 窗口尺寸：同样只收有限的数字 */
+function readSizes(input: unknown): Record<string, { w: number; h: number }> {
+  if (!input || typeof input !== 'object') return {};
+  const out: Record<string, { w: number; h: number }> = {};
+  for (const [id, value] of Object.entries(input as Record<string, unknown>)) {
+    if (!value || typeof value !== 'object') continue;
+    const box = value as Record<string, unknown>;
+    const w = Number(box.w);
+    const h = Number(box.h);
+    if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) continue;
+    out[id] = { w: Math.round(w), h: Math.round(h) };
+  }
+  return out;
+}
+
 function normalize(input: unknown): DesktopState | null {
   if (!input || typeof input !== 'object') return null;
   const data = input as Record<string, unknown>;
@@ -67,6 +85,7 @@ function normalize(input: unknown): DesktopState | null {
   return {
     open: Array.isArray(data.open) ? (data.open as unknown[]).filter((id): id is string => typeof id === 'string') : [],
     positions: readPositions(data.positions),
+    sizes: readSizes(data.sizes),
     terminal: {
       cwd: asString(term.cwd, '/home/luma'),
       unlocked: asBool(term.unlocked, false),
