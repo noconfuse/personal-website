@@ -168,6 +168,10 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   let robotActive = false;
   let robotPowered = false;
   let blackout = false;
+  /** 断电前的顶灯档位：闪两下再灭时要用，来电后也要按它恢复 */
+  let preBlackoutLamp = 1;
+  /** 断电动画的起点（elapsed 秒），-1 表示没有在播 */
+  let blackoutFlashAt = -1;
   // 桌上的旧机器：默认是开着的（屏幕亮着），关机后要真的黑下去
   let computerOn = true;
   let lidAngle = 0;
@@ -293,8 +297,10 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
 
   /* ---- 光 ---- */
 
-  scene.add(new THREE.AmbientLight(0x453d33, 0.9));
-  scene.add(new THREE.HemisphereLight(0x6a5f4c, 0x120f0a, 0.68));
+  const ambientLight = new THREE.AmbientLight(0x453d33, 0.9);
+  const hemiLight = new THREE.HemisphereLight(0x6a5f4c, 0x120f0a, 0.68);
+  scene.add(ambientLight);
+  scene.add(hemiLight);
 
   // 顶灯：一盏吊下来的白炽灯，屋里的主光
   const bulbLight = new THREE.PointLight(0xffb877, 5.6, 9, 2);
@@ -1435,10 +1441,20 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
     const level = 0.5 + Math.max(0, flick) * 0.5;
     // 终端可以调灯；flicker() 是临时故障效果
     const flickerBoost = elapsed < flickerUntil ? 1 + Math.abs(Math.sin(elapsed * 37)) * 1.4 : 1;
-    const lamp = lightLevel * flickerBoost;
+    let lamp = lightLevel * flickerBoost;
+
+    // 断电瞬间：灯闪两下再灭。闪的时候用断电前的档位，别因为账本已把灯记为 0 就直接黑掉。
+    if (blackout && blackoutFlashAt >= 0) {
+      const t = elapsed - blackoutFlashAt;
+      const blink = t < 0.22 ? 1 : t < 0.38 ? 0.05 : t < 0.62 ? 0.85 : t < 0.78 ? 0.04 : t < 0.95 ? 0.5 : 0;
+      lamp = preBlackoutLamp * blink;
+      if (t > 1.1) blackoutFlashAt = -1;
+    } else if (blackout) {
+      lamp = 0;
+    }
     bulbLight.intensity = (4.2 + level * 3.6) * lamp;
     keyLight.intensity = (5 + level * 7.5) * lamp;
-    const bulbGlow = Math.max(lamp * 0.6, 0.04);
+    const bulbGlow = Math.max(lamp * 0.6, 0.02);
     bulbMat.color.setRGB(bulbGlow, (0.72 + level * 0.14) * bulbGlow, (0.44 + level * 0.2) * bulbGlow);
 
     // 断电或者关机时屏幕都直接灭掉，只留环境光勾出轮廓
@@ -1452,9 +1468,16 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
     if (breakerLed) breakerLed.emissiveIntensity = 0.15 + breakerPulse * 2.6;
     breakerPulse = Math.max(0, breakerPulse - dt * 0.7);
 
-    // 炉火：不规则地跳
+    // 断电：环境光缓慢退到只剩轮廓，让炉火成为屋里唯一的主光源
+    const ambTarget = blackout ? 0.28 : 0.9;
+    const hemiTarget = blackout ? 0.2 : 0.68;
+    // 窗缝的海光（windowLight）保持原强度：断电后它是唯一还看得清的冷光，勾着屋子的轮廓
+    ambientLight.intensity += (ambTarget - ambientLight.intensity) * Math.min(1, dt * 2.2);
+    hemiLight.intensity += (hemiTarget - hemiLight.intensity) * Math.min(1, dt * 2.2);
+
+    // 炉火：不规则地跳；断电时它接管屋子，光稍强一点
     const burn = 0.66 + 0.2 * Math.sin(elapsed * 9.1) + 0.14 * Math.sin(elapsed * 23.3);
-    fireLight.intensity = 2.2 + burn * 2.6;
+    fireLight.intensity = (2.2 + burn * 2.6) * (blackout && blackoutFlashAt < 0 ? 1.25 : 1);
     fireMat.color.setRGB(0.7 + burn * 0.3, 0.28 + burn * 0.22, 0.06 + burn * 0.08);
     fire.scale.set(1, 0.84 + burn * 0.2, 1);
 
@@ -1588,9 +1611,10 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
     }
     positions.needsUpdate = true;
 
-    // 悬停高亮
+    // 悬停高亮：断电时屏幕那台机器已经没电，别再给它描一圈青光
     for (const entry of glows) {
-      entry.target = entry.id === hovered ? 0.9 : 0;
+      const deadScreen = blackout && entry.id === 'computer';
+      entry.target = !deadScreen && entry.id === hovered ? 0.9 : 0;
       entry.material.emissiveIntensity += (entry.target - entry.material.emissiveIntensity) * Math.min(1, dt * 9);
     }
   }
@@ -1613,6 +1637,13 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   }
 
   function setBlackout(active: boolean) {
+    if (active && !blackout) {
+      // 闪两下要用断电前的档位；账本这时可能已经把灯记为 0 了
+      preBlackoutLamp = Math.max(lightLevel, 1);
+      blackoutFlashAt = last < 0 ? 0 : last;
+    } else if (!active) {
+      blackoutFlashAt = -1;
+    }
     blackout = active;
   }
 

@@ -265,9 +265,25 @@ function normalize(input: unknown): RoomState | null {
 const serverSnapshot = createInitialState();
 let snapshot: RoomState = serverSnapshot;
 let loaded = false;
+/** 上一次写入时是否断电，用来只在跨越阈值那一刻记一笔，不重复刷屏 */
+let lastCritical: boolean | null = null;
 const listeners = new Set<() => void>();
 
 function commit(next: RoomState): void {
+  const nowCritical = next.power <= POWER_CRITICAL;
+  // 只在真正跨越 5% 时记账；首次初始化（lastCritical 为 null）不记，免得每次开页面都写「来电了」
+  if (lastCritical !== null && nowCritical !== lastCritical) {
+    const day = getRoomDate().key;
+    const entry = nowCritical
+      ? log(day, 'power',
+          { zh: '灯灭了', en: 'The lights went out' },
+          { zh: '灯闪了两下，灭了。配电箱的小灯还亮着。', en: 'The lamp flickered twice and died. The little light on the breaker still glows.' })
+      : log(day, 'power',
+          { zh: '来电了', en: 'Power is back' },
+          { zh: '配电箱嗡了一声，屋子重新亮起来。', en: 'The breaker hummed and the room lit up again.' });
+    next = { ...next, logs: prependLog(next.logs, entry) };
+  }
+  lastCritical = nowCritical;
   snapshot = next;
   if (typeof window === 'undefined') return;
   try {

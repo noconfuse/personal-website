@@ -604,8 +604,8 @@ export default function RoomExperience({
     if (blackout) {
       if (roomState.lightLevel > 0) litLevelRef.current = roomState.lightLevel;
     } else if (wasBlackout && roomState.lightLevel === 0 && litLevelRef.current > 0) {
+      // 来电：灯档位下一轮会跟着状态回来，这里先把黑屏标记清掉，别让环境光一直压着
       setLightLevel(litLevelRef.current);
-      return;
     }
     if (roomState.lightLevel > 0) litLevelRef.current = roomState.lightLevel;
 
@@ -1211,7 +1211,7 @@ export default function RoomExperience({
           <>
             <h2>{panels.window.heading}</h2>
             <p className="room-panel-lead">{panels.window.body}</p>
-            <p className="room-sighting">{panels.window.sighting}</p>
+            <p className="room-sighting">{roomState.power <= POWER_CRITICAL ? panels.window.darkSighting : panels.window.sighting}</p>
             <p className="room-panel-note">{panels.window.marks}</p>
           </>
         );

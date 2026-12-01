@@ -75,7 +75,7 @@ export type RoomCopy = {
       reward: string;
     };
     stove: { heading: string; body: string; log: string };
-    window: { heading: string; body: string; sighting: string; marks: string };
+    window: { heading: string; body: string; sighting: string; darkSighting: string; marks: string };
     ladder: { heading: string; body: string; note: string };
     breaker: { heading: string; body: string; note: string; signal: string; signalDone: string; signalCancel: string; qrAlt: string };
     floodMark: { heading: string; body: string; note: string };
@@ -288,6 +288,7 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
         heading: '贴着胶带的窗',
         body: '玻璃上蒙着一层盐，一层又一层。你用手擦出一小块，往外看。',
         sighting: '海面平得没有边。远处一艘补给船的黑影，慢慢地，从左边挪到右边，走了很久才挪完。',
+        darkSighting: '海上什么都没有。灯灭了，他们看不见这里。',
         marks: '窗台内侧刻着一道一道的横线，一共 47 道。最深的几道，边缘已经发白。',
       },
       ladder: {
@@ -516,6 +517,7 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
         heading: 'A window, taped shut',
         body: 'Salt on the glass, layer over layer. You wipe a small patch clear and look out.',
         sighting: 'The sea is flat to the edge of seeing. Far off, the black shape of a supply boat drifts slowly from left to right, and takes a long time to finish.',
+        darkSighting: 'Nothing on the water. The lamp is out — they cannot see this place.',
         marks: 'On the inner sill, forty-seven scratches in a row. The deepest ones have pale edges.',
       },
       ladder: {
