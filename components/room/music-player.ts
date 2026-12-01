@@ -27,17 +27,43 @@ export type MusicState = {
   playing: boolean;
   time: number;
   duration: number;
+  /** 音量 0~1；P-9 和播放器面板改的是同一个值 */
+  volume: number;
   /** 空字符串表示正常；'fail' 表示这一首放不出来 */
   error: '' | 'fail';
 };
 
-const SERVER_STATE: MusicState = { tracks: [], index: 0, playing: false, time: 0, duration: 0, error: '' };
+const VOLUME_KEY = 'luma.music.volume.v1';
+const DEFAULT_VOLUME = 0.7;
+
+const SERVER_STATE: MusicState = { tracks: [], index: 0, playing: false, time: 0, duration: 0, volume: DEFAULT_VOLUME, error: '' };
 let state: MusicState = SERVER_STATE;
 const listeners = new Set<() => void>();
 let audio: HTMLAudioElement | null = null;
 let loadPromise: Promise<void> | null = null;
 /** 连续放不出来的曲目数：用来判断是单曲坏了，还是整张清单都不对 */
 let failStreak = 0;
+/** 音量只读一次盘，之后以内存值为准 */
+let volumeLoaded = false;
+
+function clampVolume(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_VOLUME;
+  return Math.round(Math.min(1, Math.max(0, value)) * 100) / 100;
+}
+
+function loadVolume(): void {
+  if (volumeLoaded || typeof window === 'undefined') return;
+  volumeLoaded = true;
+  try {
+    const raw = window.localStorage.getItem(VOLUME_KEY);
+    if (raw === null) return;
+    const next = clampVolume(Number(raw));
+    // 走 commit 而不是直接改 state：播放器面板上的滑块要立刻显示真实音量
+    if (next !== state.volume) commit({ volume: next });
+  } catch {
+    // 读不出来就用默认音量
+  }
+}
 
 function commit(patch: Partial<MusicState>): void {
   state = { ...state, ...patch };
@@ -65,8 +91,10 @@ function normalizeTracks(input: unknown): MusicTrack[] {
 function ensureAudio(): HTMLAudioElement | null {
   if (typeof window === 'undefined') return null;
   if (audio) return audio;
+  loadVolume();
   const el = new Audio();
   el.preload = 'metadata';
+  el.volume = state.volume;
   el.style.display = 'none';
   document.body.appendChild(el);
   el.addEventListener('timeupdate', () => commit({ time: el.currentTime }));
@@ -99,6 +127,8 @@ function setSource(index: number): void {
 /** 首次打开播放器时读清单；重复调用复用同一个 Promise */
 export function loadTracks(): Promise<void> {
   if (loadPromise) return loadPromise;
+  // 音量偏好跟着清单一起读，播放器还没造出来时面板也能显示对的刻度
+  loadVolume();
   loadPromise = (async () => {
     try {
       const response = await fetch('/music/tracks.json');
@@ -165,8 +195,34 @@ export function seek(time: number): void {
   commit({ time });
 }
 
+/**
+ * 音量：P-9 说「小点声」和播放器上拖滑块走的是同一条路。
+ * 音频元素可能还没造出来（没放过歌），这时只记状态，等 ensureAudio 时套上去。
+ */
 export function setVolume(value: number): void {
-  if (audio) audio.volume = Math.min(1, Math.max(0, value));
+  loadVolume();
+  const next = clampVolume(value);
+  if (audio) audio.volume = next;
+  if (next === state.volume) return;
+  commit({ volume: next });
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(VOLUME_KEY, String(next));
+  } catch {
+    // 写不进去也不影响本次会话
+  }
+}
+
+/** 在当前音量上加减一个增量，P-9 说「小一点」时用它，不用自己算绝对值 */
+export function nudgeVolume(delta: number): number {
+  loadVolume();
+  setVolume(state.volume + (Number(delta) || 0));
+  return state.volume;
+}
+
+export function getVolume(): number {
+  loadVolume();
+  return state.volume;
 }
 
 export function setMuted(value: boolean): void {
@@ -214,6 +270,15 @@ export function useMusicTitle(): string {
   );
 }
 
+/** 音量：播放器面板的滑块用这个 */
+export function useMusicVolume(): number {
+  return useSyncExternalStore(
+    subscribeMusic,
+    () => state.volume,
+    () => DEFAULT_VOLUME,
+  );
+}
+
 /** 离开房间时清空，避免音频元素残留 */
 export function disposeMusic(): void {
   if (audio) {
@@ -225,6 +290,9 @@ export function disposeMusic(): void {
   }
   loadPromise = null;
   failStreak = 0;
-  state = SERVER_STATE;
+  // 音量是用户偏好，离开房间时留着；下次 ensureAudio 再从盘里读回来
+  const volume = state.volume;
+  volumeLoaded = false;
+  state = { ...SERVER_STATE, volume };
   listeners.forEach((listener) => listener());
 }

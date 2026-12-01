@@ -527,7 +527,14 @@ html[data-room='on'] .chat-fab-wrap{z-index:260}
 .vscode-tabs>button{display:flex;align-items:center;gap:7px;height:34px;padding:0 12px;border:0;border-right:1px solid #2b2b2b;background:#2d2d2d;color:#969696;font:400 11px/1 "Segoe UI",system-ui,sans-serif;cursor:pointer}
 .vscode-tabs>button.on{background:#1e1e1e;color:#fff;border-top:1px solid #007acc}
 .vscode-tabs>button i{font-style:normal;color:#dcb67a;font-size:9px}
-.vscode-tabs>button span{margin-left:8px;color:#7a7a7a}
+.vscode-tabs>button span{margin-left:8px;color:#7a7a7a;cursor:pointer;border-radius:3px;padding:0 2px;line-height:1.4}
+.vscode-tabs>button span:hover{background:rgba(255,255,255,.14);color:#fff}
+.vscode-empty{display:flex;flex:1;min-height:0;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#1e1e1e;color:#6e7681;font:400 11px/1.6 "Segoe UI",system-ui,sans-serif}
+.vscode-empty p{margin:0}
+.vscode-empty-actions{display:flex;gap:8px}
+.vscode-empty-actions button{display:flex;align-items:center;gap:7px;padding:6px 12px;border:1px solid #3c3c3c;border-radius:3px;background:#2d2d2d;color:#d4d4d4;font:400 11px/1 "Segoe UI",system-ui,sans-serif;cursor:pointer}
+.vscode-empty-actions button:hover{border-color:#0e639c;background:#333}
+.vscode-empty-actions button i{font-style:normal;color:#dcb67a;font-size:9px}
 .vscode-tab-actions{display:flex;align-items:center;gap:6px;margin-left:auto;padding:0 8px}
 .vscode-tab-actions button{padding:5px 9px;border:1px solid #3c3c3c;border-radius:3px;background:#333;color:#d4d4d4;font:400 10px/1 "Segoe UI",system-ui,sans-serif;cursor:pointer}
 .vscode-tab-actions button.primary{border-color:#0e639c;background:#0e639c;color:#fff}
@@ -599,6 +606,13 @@ html[data-room='on'] .chat-fab-wrap{z-index:260}
 .win-music-controls button:hover{border-color:rgba(127,227,192,.55);background:rgba(127,227,192,.14)}
 .win-music-controls button.primary{width:52px;height:52px;border-color:transparent;background:linear-gradient(145deg,#7fe3c0,#4fb0c8);color:#05100d;font:600 13px/1 "Segoe UI",system-ui,sans-serif;box-shadow:0 8px 20px rgba(79,195,161,.28)}
 .win-music-controls button.primary:hover{filter:brightness(1.08)}
+.win-music-volume{display:flex;align-items:center;gap:9px;margin-top:12px}
+.win-music-volume input[type=range]{flex:1;min-width:0;height:3px;appearance:none;-webkit-appearance:none;border-radius:2px;background:rgba(127,227,192,.22);outline:0;cursor:pointer}
+.win-music-volume input[type=range]::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:11px;height:11px;border:0;border-radius:50%;background:#7fe3c0;box-shadow:0 0 0 3px rgba(127,227,192,.16)}
+.win-music-volume input[type=range]::-moz-range-thumb{width:11px;height:11px;border:0;border-radius:50%;background:#7fe3c0}
+.win-music-volume span{flex:0 0 auto;min-width:32px;color:#7f9a96;font:600 9px/1 var(--mono);letter-spacing:.08em;text-align:right}
+.win-music-vol-btn{display:grid;place-items:center;flex:0 0 auto;width:22px;height:22px;padding:0;border:0;background:transparent;color:#bfeeda;font-size:12px;line-height:1;cursor:pointer;opacity:.85}
+.win-music-vol-btn:hover{opacity:1}
 .win-music-list{display:flex;flex-direction:column;min-height:0;flex:1;padding:0 10px 10px}
 .win-music-list-head{display:flex;align-items:baseline;justify-content:space-between;padding:14px 14px 8px;color:#7f9a96;font:600 9px/1 var(--mono);letter-spacing:.2em}
 .win-music-list-head em{font-style:normal;color:#5d7773}

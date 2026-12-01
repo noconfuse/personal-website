@@ -123,6 +123,7 @@ function sanitizeRoomContext(input: unknown): RoomContext | undefined {
     tracks: Math.min(999, Math.max(0, Math.floor(Number(pcInput.tracks) || 0))),
     battery: clamp(Math.round(Number(pcInput.battery) || 0), 0, 100),
     link: Boolean(pcInput.link),
+    volume: clamp(Math.round(Number(pcInput.volume) || 0), 0, 100),
   } : undefined;
   return {
     day: typeof data.day === 'string' ? data.day.slice(0, 32) : undefined,
@@ -184,8 +185,16 @@ function roomCommandFor(name: string, argsJson: string): Record<string, unknown>
     }
     case 'pc_close_app': {
       const app = str('app');
+      // 模型有时把「关电脑」写成 app=computer/desktop，这其实是关机
+      if (['computer', 'desktop', 'pc', 'all', 'shutdown'].includes(app.toLowerCase())) {
+        return { type: 'pc.shutdown' };
+      }
       return app ? { type: 'pc.close', app } : null;
     }
+    case 'pc_shutdown':
+      return { type: 'pc.shutdown' };
+    case 'pc_volume':
+      return { type: 'pc.volume', level: clamp(Math.round(num('level', 70)), 0, 100) };
     case 'pc_music': {
       const allowed = ['play', 'pause', 'toggle', 'next', 'prev', 'select'];
       const action = str('action');

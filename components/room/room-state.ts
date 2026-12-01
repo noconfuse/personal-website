@@ -576,7 +576,7 @@ export type RoomContext = {
   eventSummary?: string;
   logs: Array<{ day: string; title: string; detail: string }>;
   /** 桌上那台电脑的实时状态：P-9 答「现在在放什么」时要看这个 */
-  pc?: { musicPlaying: boolean; track?: string; artist?: string; tracks: number };
+  pc?: { musicPlaying: boolean; track?: string; artist?: string; tracks: number; battery: number; link: boolean; volume: number };
 };
 
 /** 给 P-9 的对话上下文：只摘最近几条，避免把提示词撑长 */
@@ -633,6 +633,7 @@ export function getRoomContext(locale: 'zh' | 'en'): RoomContext {
         tracks: music.tracks.length,
         battery: Math.round(getComputerPower()),
         link: canReachComputer(),
+        volume: Math.round(music.volume * 100),
       };
     })(),
     logs: state.logs.slice(0, 8).map((entry) => ({

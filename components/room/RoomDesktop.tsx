@@ -146,6 +146,8 @@ const uiText = {
     musicFail: '这段音频放不出来。',
     musicPlaylist: '播放列表',
     musicNowPlaying: 'NOW PLAYING',
+    closeFile: '关闭文件',
+    noFileOpen: '没有打开的文件。',
     musicUnknownArtist: '未知演奏者',
     play: '播放', pause: '暂停',
     lowPower: '电量太低，应用打不开。',
@@ -177,6 +179,8 @@ const uiText = {
     musicFail: 'This track won’t play.',
     musicPlaylist: 'Playlist',
     musicNowPlaying: 'NOW PLAYING',
+    closeFile: 'Close file',
+    noFileOpen: 'No file open.',
     musicUnknownArtist: 'Unknown artist',
     play: 'Play', pause: 'Pause',
     lowPower: 'Power too low. The app will not open.',
@@ -447,11 +451,12 @@ export default function RoomDesktop({
   const [explorerFolder, setExplorerFolder] = useState<ExplorerFolder>('home');
   const [webUrl, setWebUrl] = useState('');
   const [webTitle, setWebTitle] = useState('');
-  const [volume, setVolume] = useState(0.8);
   const [brightness, setBrightness] = useState(1);
   const [quickToggles, setQuickToggles] = useState({ airplane: false, powerSave: false, bluetooth: true });
 
   const [editorMode, setEditorMode] = useState<EditorMode>('html');
+  /** 编辑器里打开着的文件：× 能真的关掉，关光了给一个空的占位 */
+  const [openFiles, setOpenFiles] = useState<EditorMode[]>(['html', 'robot']);
   const [htmlCode, setHtmlCode] = useState(DEFAULT_HTML);
   const [previewHtml, setPreviewHtml] = useState(DEFAULT_HTML);
   const [robotCode, setRobotCode] = useState(DEFAULT_ROBOT_CODE);
@@ -772,8 +777,7 @@ export default function RoomDesktop({
 
   useEffect(() => {
     setMusicMuted(muted);
-    setMusicVolume(volume);
-  }, [muted, volume]);
+  }, [muted]);
 
   const toggleMaximize = useCallback((id: AppId) => {
     setMaximized((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -1089,6 +1093,20 @@ export default function RoomDesktop({
   const editorCode = editorMode === 'html' ? htmlCode : robotCode;
   const fileName = editorMode === 'html' ? 'index.html' : 'robot.js';
   const codeLines = editorCode.split('\n');
+
+  /** 打开一个文件：已经在标签条里就只是切过去 */
+  const openFile = (file: EditorMode) => {
+    setOpenFiles((prev) => (prev.includes(file) ? prev : [...prev, file]));
+    setEditorMode(file);
+  };
+
+  /** 关标签：关的是当前文件就把焦点挪到相邻那个；全关光就留一块空位 */
+  const closeFile = (file: EditorMode) => {
+    const next = openFiles.filter((item) => item !== file);
+    setOpenFiles(next);
+    if (file === editorMode && next.length) setEditorMode(next[next.length - 1]);
+  };
+
   const clearEditor = () => {
     drainComputer(0.1);
     setRobotOutput('');
@@ -1179,16 +1197,43 @@ export default function RoomDesktop({
 
         <div className="vscode-main">
           <div className="vscode-tabs">
-            <button type="button" className={editorMode === 'html' ? 'on' : ''} onClick={() => setEditorMode('html')}><i>◇</i>index.html<span>×</span></button>
-            <button type="button" className={editorMode === 'robot' ? 'on' : ''} onClick={() => setEditorMode('robot')}><i>JS</i>robot.js<span>×</span></button>
+            {openFiles.map((file) => (
+              <button key={file} type="button" className={editorMode === file ? 'on' : ''} onClick={() => setEditorMode(file)}>
+                <i>{file === 'html' ? '◇' : 'JS'}</i>
+                {file === 'html' ? 'index.html' : 'robot.js'}
+                <span
+                  role="button"
+                  tabIndex={0}
+                  aria-label={t.closeFile}
+                  title={t.closeFile}
+                  onClick={(event) => { event.stopPropagation(); closeFile(file); }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      closeFile(file);
+                    }
+                  }}
+                >×</span>
+              </button>
+            ))}
             <div className="vscode-tab-actions">
               <button type="button" onClick={clearEditor}>{t.clear}</button>
-              <button type="button" className="primary" onClick={editorMode === 'html' ? runHtml : runRobot}>▷ {t.run}</button>
+              <button type="button" className="primary" onClick={editorMode === 'html' ? runHtml : runRobot} disabled={!openFiles.length}>▷ {t.run}</button>
             </div>
           </div>
 
-          <div className="vscode-breadcrumb">3088 <span>›</span> {fileName}</div>
+          <div className="vscode-breadcrumb">3088 <span>›</span> {openFiles.length ? fileName : '—'}</div>
 
+          {openFiles.length === 0 ? (
+            <div className="vscode-empty">
+              <p>{t.noFileOpen}</p>
+              <div className="vscode-empty-actions">
+                <button type="button" onClick={() => openFile('html')}><i>◇</i>index.html</button>
+                <button type="button" onClick={() => openFile('robot')}><i>JS</i>robot.js</button>
+              </div>
+            </div>
+          ) : (
           <div className="vscode-editor-split">
             <div className="vscode-editor">
               <div className="vscode-gutter" ref={gutterRef} aria-hidden="true">
@@ -1220,6 +1265,7 @@ export default function RoomDesktop({
               )}
             </div>
           </div>
+          )}
 
           <div className="vscode-panel">
             <div className="vscode-panel-tabs">
@@ -1350,6 +1396,27 @@ export default function RoomDesktop({
             <button type="button" aria-label="previous" onClick={() => prevTrack()}>◀</button>
             <button type="button" className="primary" onClick={toggleMusic}>{musicOn ? t.pause : t.play}</button>
             <button type="button" aria-label="next" onClick={() => nextTrack()}>▶</button>
+          </div>
+          <div className="win-music-volume">
+            <button
+              type="button"
+              className="win-music-vol-btn"
+              aria-label={t.volume}
+              title={t.volume}
+              onClick={() => setMusicVolume(music.volume > 0 ? 0 : 0.7)}
+            >
+              {music.volume === 0 ? '🔇' : music.volume < 0.45 ? '🔉' : '🔊'}
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={Math.round(music.volume * 100)}
+              aria-label={t.volume}
+              onChange={(event) => setMusicVolume(Number(event.target.value) / 100)}
+            />
+            <span>{Math.round(music.volume * 100)}%</span>
           </div>
         </div>
       </div>
@@ -1648,6 +1715,15 @@ export default function RoomDesktop({
         playMusic();
         break;
       }
+      case 'pc.volume': {
+        const level = Math.max(0, Math.min(100, Math.round(Number(command.level) || 0)));
+        setMusicVolume(level / 100);
+        notify(`${t.volume} ${level}%`);
+        break;
+      }
+      case 'pc.shutdown':
+        onClose();
+        break;
       case 'pc.terminal':
         executeCommand(command.command);
         break;
@@ -1655,12 +1731,12 @@ export default function RoomDesktop({
         if (!canOperateRobot()) { notify(t.lowPower); return; }
         const code = command.code;
         if (command.file === 'robot.js') {
-          setEditorMode('robot');
+          openFile('robot');
           setRobotCode(code);
           setRobotOutput(onRunRobot(code).join('\n'));
           notify(t.pcRanScript);
         } else {
-          setEditorMode('html');
+          openFile('html');
           setHtmlCode(code);
           setPreviewHtml(code);
           notify(t.pcRanPage);
@@ -1790,7 +1866,7 @@ export default function RoomDesktop({
             </label>
             <label>
               <span>{t.volume}</span>
-              <input type="range" min="0" max="1" step="0.05" value={volume} onChange={(event) => setVolume(Number(event.target.value))} />
+              <input type="range" min="0" max="1" step="0.05" value={music.volume} onChange={(event) => setMusicVolume(Number(event.target.value))} />
             </label>
           </div>
           <div className="quick-foot">

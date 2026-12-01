@@ -15,6 +15,10 @@ export type PcCommand =
   | { type: 'pc.open'; app: PcAppId }
   | { type: 'pc.close'; app: PcAppId }
   | { type: 'pc.music'; action: 'play' | 'pause' | 'toggle' | 'next' | 'prev' | 'select'; track?: number }
+  /** 音量 0~100，和播放器面板上的滑块是同一个值 */
+  | { type: 'pc.volume'; level: number }
+  /** 关掉整台电脑：屏幕熄掉、退回房间，不是关某个窗口 */
+  | { type: 'pc.shutdown' }
   /** 在电脑的终端里跑一条命令，和用户手敲等价 */
   | { type: 'pc.terminal'; command: string }
   /** 写一个程序并直接运行：index.html 走预览窗口，robot.js 走机器人脚本运行时 */

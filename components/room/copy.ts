@@ -34,7 +34,7 @@ export type RoomCopy = {
     robotConfirm: string; confirm: string; cancel: string;
   };
   hover: string;
-  labels: Record<HotspotId, string> & { computerDead: string; robotDead: string; noBluetooth: string; musicEmpty: string };
+  labels: Record<HotspotId, string> & { computerDead: string; robotDead: string; noBluetooth: string; musicEmpty: string; volume: string; computerAlreadyOff: string };
   /** 设备跑不动 WebGL 时退成的纯文字页 */
   fallback: { title: string; body: string };
   panels: {
@@ -109,6 +109,8 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
       computerDead: '没电的电脑',
       noBluetooth: '蓝牙断了，P-9 够不到那台电脑。',
       musicEmpty: '那台机器里没有可放的音频。',
+      volume: '音量',
+      computerAlreadyOff: '电脑本来就没开着。',
       robot: '埋在废铁里的陪护机',
       robotDead: '停了的陪护机',
       robotSwitch: '陪护机开关',
@@ -333,6 +335,8 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
       computerDead: 'A computer with no power',
       noBluetooth: 'Bluetooth is down — P-9 cannot reach that computer.',
       musicEmpty: 'There is no audio on that machine.',
+      volume: 'Volume',
+      computerAlreadyOff: 'The computer was not on.',
       robot: 'A caretaker unit buried in scrap',
       robotDead: 'A caretaker unit, powered down',
       robotSwitch: 'Caretaker switch',

@@ -54,6 +54,8 @@ export type RoomContext = {
     battery?: number;
     /** 蓝牙链路是否通（蓝牙关掉或开了飞行模式就是 false） */
     link?: boolean;
+    /** 音乐音量 0-100 */
+    volume?: number;
   };
 };
 
@@ -155,7 +157,7 @@ function roomContextBlock(room: RoomContext, locale: Locale): string {
     `- 顶灯档位：${Number(room.lightLevel ?? 0)}；陪护机：${room.robotOn ? '在线' : '离线'}`,
     `- 船来访 ${Number(room.boatVisits ?? 0)} 次；扫码充电 ${Number(room.shared ?? 0)} 次；额外补给：${room.pendingChoice ? '待决定' : '已处理'}`,
     ...(room.pc ? [
-      `- 电脑：${room.pc.musicPlaying ? `音乐在放《${room.pc.track ?? '未知'}》` : '音乐没在放'}${room.pc.artist ? `（${room.pc.artist}）` : ''}；曲库 ${Number(room.pc.tracks ?? 0)} 首`,
+      `- 电脑：${room.pc.musicPlaying ? `音乐在放《${room.pc.track ?? '未知'}》` : '音乐没在放'}${room.pc.artist ? `（${room.pc.artist}）` : ''}；曲库 ${Number(room.pc.tracks ?? 0)} 首；音量 ${Number(room.pc.volume ?? 0)}%`,
       `- 电脑电芯：${Number(room.pc.battery ?? 0)}%（它自己的电池，和屋里电量分开算）；蓝牙链路：${room.pc.link ? '通' : '断'}`,
     ] : []),
     ...constraints,
@@ -196,7 +198,9 @@ export function getRobotSystemPrompt(locale: Locale = 'zh', room?: RoomContext):
       '',
       '## 那台电脑你也能操作（桌子上的旧机器，屏幕是亮的）',
       '- pc_open_app / pc_close_app：开关应用。可选 explorer（此电脑）、browser（档案）、editor（代码编辑器）、music（音乐）、mines（扫雷）、robot（你自己的面板）、cocos/trae/codex、web。',
+      '- pc_shutdown：关掉整台电脑，屏幕会熄掉、退回房间。用户说「关电脑」「关机」时用它，别用 pc_close_app 关某个窗口冒充关机。',
       '- pc_music：控制音乐播放器，action 取 play / pause / toggle / next / prev / select，select 时给 track（从 1 开始）。',
+      '- pc_volume：调音量，level 是 0~100 的绝对值。用户说「小点声」「太吵」「大声点」时，按上面读到的当前音量算好目标值再传。',
       '- pc_terminal：在终端里敲一条命令，等同于用户自己敲。可用命令：ls、cd、cat、pwd、find、grep、tree、unlock、power、boat、p9、date、whoami、uname、history、clear、echo。',
       '- pc_write_program：在电脑上写一段程序并直接运行。file=index.html 写网页，立刻在预览窗口跑起来；file=robot.js 写脚本，立刻执行。',
       '- 写 robot.js 时只能用这套运行时：robot.turn(角度)、robot.wave()、robot.dance(动作, 秒数)、robot.stopDance()、robot.setCore(颜色)、robot.reset()、robot.say(文字)、room.light(0~2)、room.flicker()、log(...)。没有别的 API，不要用 DOM、fetch、setTimeout。',
@@ -327,11 +331,31 @@ export const roomToolDefinitions: ToolDefinition[] = [
     type: 'function',
     function: {
       name: 'pc_close_app',
-      description: '关掉电脑上的某个应用窗口。',
+      description: '关掉电脑上的某个应用窗口。注意：用户说「关电脑」「把电脑关了」「关机」时不要用这个，用 pc_shutdown。',
       parameters: {
         type: 'object',
         properties: { app: { type: 'string', description: '应用标识，如 music、editor' } },
         required: ['app'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'pc_shutdown',
+      description: '关掉整台电脑：屏幕熄掉、退回房间。用户说「关电脑」「把电脑关了」「关机」「不用了」时调用。只关某个窗口请用 pc_close_app。',
+      parameters: { type: 'object', properties: {}, required: [] },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'pc_volume',
+      description: '调音乐的音量。level 是目标音量 0~100。用户说「小点声」「太吵了」「大声点」「调到 30」时调用，按当前音量算好绝对值再传。',
+      parameters: {
+        type: 'object',
+        properties: { level: { type: 'number', description: '目标音量 0~100' } },
+        required: ['level'],
       },
     },
   },
@@ -458,6 +482,13 @@ export function executeTool(name: string, argsJson: string, locale: Locale = 'zh
     const app = String(args.app ?? '').trim();
     if (!app) return '错误：缺少 app 参数。';
     return `电脑上「${app}」已经关掉了。`;
+  }
+  if (name === 'pc_shutdown') {
+    return '电脑已经关机，屏幕熄了。';
+  }
+  if (name === 'pc_volume') {
+    const level = Math.max(0, Math.min(100, Math.round(Number(args.level) || 0)));
+    return `音量已经调到 ${level}%。`;
   }
   if (name === 'pc_music') {
     const action = String(args.action ?? '').trim();

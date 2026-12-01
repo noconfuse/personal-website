@@ -20,7 +20,7 @@ import { clearPcQueue, emitPcCommand } from './pc-bus';
 import { CLUE_BY_HOTSPOT } from '@/lib/story-clues';
 import { parseArticle } from './article';
 import RoomDesktop from './RoomDesktop';
-import { disposeMusic, getMusicState, loadTracks, next as nextMusic, pause as pauseMusic, play as playMusic, prev as prevMusic, setMusicSink, useMusicPlaying, useMusicTitle } from './music-player';
+import { disposeMusic, getMusicState, loadTracks, next as nextMusic, pause as pauseMusic, play as playMusic, prev as prevMusic, setMusicSink, setVolume as setMusicVolume, useMusicPlaying, useMusicTitle } from './music-player';
 import { attachListener, bindMusicSource, disposeSpatialAudio, resumeAudio, setAudioMuted } from './spatial-audio';
 import { canReachComputer, initPcLink } from './pc-link';
 import { drainComputer, initComputerPower, trickleComputer, useComputerPower } from './computer-power';
@@ -272,6 +272,30 @@ export default function RoomExperience({
         applyMusicCommand(command);
         return;
       }
+      // 音量同理：动的是播放器，不是屏幕
+      if (command.type === 'pc.volume') {
+        const level = Math.max(0, Math.min(100, Math.round(Number(command.level) || 0)));
+        setMusicVolume(level / 100);
+        showRobotNotice(`${copy.labels.volume} ${level}%`);
+        recordRoomEvent('control', 'pc.volume', {
+          zh: `音量调到 ${level}%。`,
+          en: `Volume set to ${level}%.`,
+        });
+        return;
+      }
+      // 关电脑是关整台机器，不是关某个窗口
+      if (command.type === 'pc.shutdown') {
+        if (!openRef.current) {
+          showRobotNotice(copy.labels.computerAlreadyOff);
+          return;
+        }
+        openRef.current = null;
+        setOpen(null);
+        audioRef.current?.close();
+        clearPcQueue();
+        recordRoomEvent('control', 'pc.shutdown', { zh: '电脑关机了。', en: 'The computer was shut down.' });
+        return;
+      }
       if (command.type === 'pc.note') {
         showRobotNotice(command.text);
         return;
@@ -363,7 +387,7 @@ export default function RoomExperience({
         recordRoomEvent('control', 'breaker.signal', { zh: '配电箱的小灯亮了一下。', en: 'The breaker lamp flickered.' });
         break;
     }
-  }, [speak, showRobotNotice, applyMusicCommand, panels.robot.noPower, panels.robot.offline, copy.hud.lowPower, copy.labels.computerDead, copy.labels.noBluetooth]);
+  }, [speak, showRobotNotice, applyMusicCommand, panels.robot.noPower, panels.robot.offline, copy.hud.lowPower, copy.labels.computerDead, copy.labels.noBluetooth, copy.labels.volume, copy.labels.computerAlreadyOff]);
 
   // 音效引擎：只在浏览器里造，卸载时收干净
   useEffect(() => {
