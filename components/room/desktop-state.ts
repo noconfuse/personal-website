@@ -8,6 +8,8 @@ const KEY = 'luma.desktop.v1';
 
 export type DesktopState = {
   open: string[];
+  /** 每个窗口最后停的位置，下次进来还在原地 */
+  positions: Record<string, { x: number; y: number }>;
   terminal: { cwd: string; unlocked: boolean; history: string[]; lines: OutputLine[] };
   editor: { mode: 'html' | 'robot'; html: string; robot: string };
   music: { trackIndex: number };
@@ -18,6 +20,7 @@ export type DesktopState = {
 export function emptyDesktop(): DesktopState {
   return {
     open: [],
+    positions: {},
     terminal: { cwd: '/home/luma', unlocked: false, history: [], lines: [] },
     editor: { mode: 'html', html: '', robot: '' },
     music: { trackIndex: 0 },
@@ -34,6 +37,21 @@ function asBool(value: unknown, fallback: boolean): boolean {
   return typeof value === 'boolean' ? value : fallback;
 }
 
+/** 窗口位置：只收有限的数字，坏数据直接丢掉，别把窗口摆到屏幕外面 */
+function readPositions(input: unknown): Record<string, { x: number; y: number }> {
+  if (!input || typeof input !== 'object') return {};
+  const out: Record<string, { x: number; y: number }> = {};
+  for (const [id, value] of Object.entries(input as Record<string, unknown>)) {
+    if (!value || typeof value !== 'object') continue;
+    const point = value as Record<string, unknown>;
+    const x = Number(point.x);
+    const y = Number(point.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    out[id] = { x: Math.round(x), y: Math.round(y) };
+  }
+  return out;
+}
+
 function normalize(input: unknown): DesktopState | null {
   if (!input || typeof input !== 'object') return null;
   const data = input as Record<string, unknown>;
@@ -48,6 +66,7 @@ function normalize(input: unknown): DesktopState | null {
     : [];
   return {
     open: Array.isArray(data.open) ? (data.open as unknown[]).filter((id): id is string => typeof id === 'string') : [],
+    positions: readPositions(data.positions),
     terminal: {
       cwd: asString(term.cwd, '/home/luma'),
       unlocked: asBool(term.unlocked, false),

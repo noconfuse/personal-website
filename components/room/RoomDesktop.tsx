@@ -8,8 +8,20 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as R
 import type { Locale } from '@/config/site';
 import { getRoomClock, getRoomDate } from './room-date';
 import { complete as completeTerminal, promptPath, runCommand, type OutputLine } from './terminal-fs';
-import { loadDesktop, saveDesktop } from './desktop-state';
-import { attachMusic, detachMusic, resumeMusicContext } from './music-spatial';
+import { loadDesktop, saveDesktop, type DesktopState } from './desktop-state';
+import {
+  loadTracks,
+  next as nextTrack,
+  pause as pauseMusic,
+  play as playMusic,
+  prev as prevTrack,
+  restoreTrack,
+  seek as seekMusic,
+  setMuted as setMusicMuted,
+  setVolume as setMusicVolume,
+  toggle as togglePlayback,
+  useMusic,
+} from './music-player';
 import type { RoomState, BoatChoice } from './room-state';
 import { POWER_CRITICAL, applyBoatChoice, canOperateRobot, consumePower, markDiscovered } from './room-state';
 import { parseArticle } from './article';
@@ -17,7 +29,6 @@ import { parseArticle } from './article';
 type Work = { title: string; year: string; description: string; tags: string[]; link?: string; github?: string; content?: string };
 type Post = { title: string; date: string; description: string; readingTime: string; tags: string[]; content: string };
 type Profile = { intro: string; facts: ReadonlyArray<readonly [string, string]> };
-type MusicTrack = { src: string; title: string; artist?: string };
 
 type AppId = 'explorer' | 'browser' | 'editor' | 'cocos' | 'trae' | 'codex' | 'robot' | 'mines' | 'music' | 'web';
 type GlyphName = AppId | 'pc' | 'recycle';
@@ -59,25 +70,6 @@ const defaultPositions = (): Record<AppId, { x: number; y: number }> => ({
   music: { x: 340, y: 46 },
   web: { x: 150, y: 66 },
 });
-
-const CANDIDATE_TRACKS: MusicTrack[] = [
-  { src: '/music/01.mp3', title: '01' },
-  { src: '/music/01.m4a', title: '01' },
-  { src: '/music/02.mp3', title: '02' },
-  { src: '/music/02.m4a', title: '02' },
-];
-
-async function discoverLocalTracks(): Promise<MusicTrack[]> {
-  const found = await Promise.all(CANDIDATE_TRACKS.map(async (track) => {
-    try {
-      const response = await fetch(track.src, { method: 'HEAD' });
-      return response.ok ? track : null;
-    } catch {
-      return null;
-    }
-  }));
-  return found.filter((item): item is MusicTrack => Boolean(item));
-}
 
 const DEFAULT_HTML = `<!doctype html>
 <html lang="zh">
@@ -266,24 +258,6 @@ function createBoard(size: number, totalMines: number, safeRow: number, safeCol:
   return board;
 }
 
-function normalizeTracks(input: unknown): MusicTrack[] {
-  if (!input || typeof input !== 'object') return [];
-  const raw = Array.isArray((input as { tracks?: unknown }).tracks)
-    ? (input as { tracks: unknown[] }).tracks
-    : Array.isArray(input) ? input as unknown[] : [];
-  return raw.map((item, index) => {
-    if (typeof item === 'string') return { src: item, title: item.split('/').pop() ?? `Track ${index + 1}` };
-    if (!item || typeof item !== 'object') return null;
-    const data = item as Record<string, unknown>;
-    if (typeof data.src !== 'string') return null;
-    return {
-      src: data.src,
-      title: typeof data.title === 'string' ? data.title : data.src.split('/').pop() ?? `Track ${index + 1}`,
-      artist: typeof data.artist === 'string' ? data.artist : undefined,
-    };
-  }).filter((item): item is MusicTrack => Boolean(item));
-}
-
 function pad(n: number): string {
   return n < 10 ? `0${n}` : String(n);
 }
@@ -454,12 +428,9 @@ export default function RoomDesktop({
   const [gameState, setGameState] = useState<'ready' | 'playing' | 'won' | 'lost'>('ready');
   const [flags, setFlags] = useState(10);
 
-  const [tracks, setTracks] = useState<MusicTrack[]>([]);
-  const [trackIndex, setTrackIndex] = useState(0);
-  const [musicOn, setMusicOn] = useState(false);
-  const [audioTime, setAudioTime] = useState(0);
-  const [audioDuration, setAudioDuration] = useState(0);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
+  // 音乐状态在房间级播放器里，桌面只是它的一个界面
+  const music = useMusic();
+  const { tracks, index: trackIndex, playing: musicOn, time: audioTime, duration: audioDuration } = music;
   const dragRef = useRef<{ id: AppId; dx: number; dy: number } | null>(null);
   const gutterRef = useRef<HTMLDivElement | null>(null);
   const [terminalInput, setTerminalInput] = useState('');
@@ -473,9 +444,6 @@ export default function RoomDesktop({
   const toastTimer = useRef<number | null>(null);
   const currentTrack = tracks[trackIndex] ?? null;
   const [hydrated, setHydrated] = useState(false);
-
-  /* ---- 关掉电脑时断开音乐链路，避免节点泄漏 ---- */
-  useEffect(() => () => detachMusic(), []);
 
   /* ---- 恢复上次离开时的桌面：窗口、终端、编辑器、音乐 ---- */
   useEffect(() => {
@@ -495,32 +463,56 @@ export default function RoomDesktop({
       setEditorMode(saved.editor.mode);
       if (saved.editor.html) { setHtmlCode(saved.editor.html); setPreviewHtml(saved.editor.html); }
       if (saved.editor.robot) setRobotCode(saved.editor.robot);
-      setTrackIndex(saved.music.trackIndex);
+      restoreTrack(saved.music.trackIndex);
       if (['home', 'music', 'archive', 'log', 'recycle'].includes(saved.explorerFolder)) {
         setExplorerFolder(saved.explorerFolder as ExplorerFolder);
       }
       if (['archive', 'about', 'log'].includes(saved.browserTab)) {
         setBrowserTab(saved.browserTab as BrowserTab);
       }
+      // 窗口回到离开时的位置；换了更小的屏幕就拉回可视范围
+      const entries = Object.entries(saved.positions);
+      if (entries.length) {
+        const maxX = Math.max(0, window.innerWidth - 200);
+        const maxY = Math.max(0, window.innerHeight - 90);
+        setPositions((prev) => {
+          const next = { ...prev };
+          for (const [id, point] of entries) {
+            if (!(id in next)) continue;
+            next[id as AppId] = {
+              x: Math.min(Math.max(0, point.x), maxX),
+              y: Math.min(Math.max(0, point.y), maxY),
+            };
+          }
+          return next;
+        });
+      }
     }
     setHydrated(true);
   }, []);
 
   /* ---- 操作后写回，下次进来接着用 ---- */
+  const snapshotRef = useRef<DesktopState | null>(null);
   useEffect(() => {
     if (!hydrated) return;
-    const timer = window.setTimeout(() => {
-      saveDesktop({
-        open: (Object.keys(openWindows) as AppId[]).filter((id) => openWindows[id]),
-        terminal: { cwd: termCwd, unlocked: termUnlocked, history: termHistory, lines: terminalLines.slice(-80) },
-        editor: { mode: editorMode, html: htmlCode, robot: robotCode },
-        music: { trackIndex },
-        explorerFolder,
-        browserTab,
-      });
-    }, 250);
+    snapshotRef.current = {
+      open: (Object.keys(openWindows) as AppId[]).filter((id) => openWindows[id]),
+      positions,
+      terminal: { cwd: termCwd, unlocked: termUnlocked, history: termHistory, lines: terminalLines.slice(-80) },
+      editor: { mode: editorMode, html: htmlCode, robot: robotCode },
+      music: { trackIndex: music.index },
+      explorerFolder,
+      browserTab,
+    };
+    const pending = snapshotRef.current;
+    const timer = window.setTimeout(() => saveDesktop(pending), 250);
     return () => window.clearTimeout(timer);
-  }, [hydrated, openWindows, termCwd, termUnlocked, termHistory, terminalLines, editorMode, htmlCode, robotCode, trackIndex, explorerFolder, browserTab]);
+  }, [hydrated, openWindows, positions, termCwd, termUnlocked, termHistory, terminalLines, editorMode, htmlCode, robotCode, trackIndex, explorerFolder, browserTab]);
+
+  // 关电脑那一刻可能还在防抖窗口里：走之前把最后一步写掉
+  useEffect(() => () => {
+    if (snapshotRef.current) saveDesktop(snapshotRef.current);
+  }, []);
 
   useEffect(() => {
     const tick = () => setClock(getRoomClock());
@@ -529,25 +521,7 @@ export default function RoomDesktop({
     return () => window.clearInterval(timer);
   }, []);
 
-  useEffect(() => {
-    let alive = true;
-    (async () => {
-      try {
-        const response = await fetch('/music/tracks.json');
-        const data = response.ok ? await response.json() : null;
-        const declared = normalizeTracks(data);
-        if (declared.length) {
-          if (alive) setTracks(declared);
-          return;
-        }
-        const discovered = await discoverLocalTracks();
-        if (alive) setTracks(discovered);
-      } catch {
-        if (alive) setTracks([]);
-      }
-    })();
-    return () => { alive = false; };
-  }, []);
+  useEffect(() => { void loadTracks(); }, []);
 
   useEffect(() => {
     const move = (event: PointerEvent) => {
@@ -591,7 +565,6 @@ export default function RoomDesktop({
 
   useEffect(() => () => {
     if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
-    audioRef.current?.pause();
   }, []);
 
   useEffect(() => {
@@ -646,11 +619,28 @@ export default function RoomDesktop({
     dragRef.current = { id, dx: event.clientX - pos.x, dy: event.clientY - pos.y };
   };
 
-  /* ---- 音乐：播放 public/music 里的真实音频 ---- */
-  const stopMusic = useCallback(() => {
-    audioRef.current?.pause();
-    setMusicOn(false);
-  }, []);
+  /* ---- 音乐：房间级播放器，桌面只是它的界面 ---- */
+  const toggleMusic = () => {
+    if (musicOn) {
+      pauseMusic();
+      return;
+    }
+    if (!canOperateRobot()) {
+      notify(t.lowPower);
+      return;
+    }
+    if (!currentTrack) {
+      notify(t.musicEmpty);
+      return;
+    }
+    consumePower(0.3);
+    playMusic();
+  };
+
+  useEffect(() => {
+    setMusicMuted(muted);
+    setMusicVolume(volume);
+  }, [muted, volume]);
 
   const toggleMaximize = useCallback((id: AppId) => {
     setMaximized((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -659,14 +649,13 @@ export default function RoomDesktop({
   }, []);
 
   const minimizeApp = useCallback((id: AppId) => {
-    if (id === 'music') stopMusic();
+    // 音乐是房间声源，最小化或关闭窗口都不打断播放
     setMinimized((prev) => ({ ...prev, [id]: true }));
     setStartOpen(false);
     setTrayPanel(null);
-  }, [stopMusic]);
+  }, []);
 
   const closeApp = useCallback((id: AppId) => {
-    if (id === 'music') stopMusic();
     setOpenWindows((prev) => ({ ...prev, [id]: false }));
     setMinimized((prev) => ({ ...prev, [id]: false }));
     setMaximized((prev) => ({ ...prev, [id]: false }));
@@ -675,7 +664,7 @@ export default function RoomDesktop({
         ? (ALL_IDS.find((item) => item !== id && openWindows[item] && !minimized[item]) ?? 'explorer')
         : current
     ));
-  }, [stopMusic, openWindows, minimized]);
+  }, [openWindows, minimized]);
 
   const handleTaskApp = useCallback((id: AppId) => {
     if (!openWindows[id]) {
@@ -690,52 +679,6 @@ export default function RoomDesktop({
     if (focused === id) minimizeApp(id);
     else setFocused(id);
   }, [openWindows, minimized, focused, openApp, minimizeApp]);
-
-  const toggleMusic = () => {
-    if (musicOn) {
-      stopMusic();
-      return;
-    }
-    if (!canOperateRobot()) {
-      notify(t.lowPower);
-      return;
-    }
-    if (!currentTrack) {
-      notify(t.musicEmpty);
-      return;
-    }
-    consumePower(0.3);
-    setMusicOn(true);
-  };
-
-  useEffect(() => {
-    const audio = audioRef.current;
-    if (!musicOn || !audio || !currentTrack) return;
-    resumeMusicContext();
-    attachMusic(audio);
-    audio.load();
-    void audio.play().catch(() => {
-      setMusicOn(false);
-      notify(t.musicFail);
-    });
-  }, [musicOn, trackIndex, currentTrack, notify, t.musicFail]);
-
-  useEffect(() => {
-    if (audioRef.current) {
-      audioRef.current.muted = muted;
-      audioRef.current.volume = volume;
-    }
-  }, [muted, volume]);
-
-  useEffect(() => {
-    if (!musicOn) return;
-    const timer = window.setInterval(() => consumePower(0.12), 2000);
-    return () => window.clearInterval(timer);
-  }, [musicOn]);
-
-  useEffect(() => {
-    if (roomState.power <= POWER_CRITICAL && musicOn) stopMusic();
-  }, [roomState.power, musicOn, stopMusic]);
 
   /* ---- 扫雷 ---- */
   const SIZE = 9;
@@ -1222,17 +1165,15 @@ export default function RoomDesktop({
   );
 
   const seekTo = (event: ReactMouseEvent<HTMLDivElement>) => {
-    const audio = audioRef.current;
-    if (!audio || !audioDuration) return;
+    if (!audioDuration) return;
     const rect = event.currentTarget.getBoundingClientRect();
     const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
-    audio.currentTime = ratio * audioDuration;
-    setAudioTime(audio.currentTime);
+    seekMusic(ratio * audioDuration);
   };
 
   const selectTrack = (index: number) => {
     if (index === trackIndex) {
-      toggleMusic();
+      togglePlayback();
       return;
     }
     if (!canOperateRobot()) {
@@ -1240,24 +1181,11 @@ export default function RoomDesktop({
       return;
     }
     if (!musicOn) consumePower(0.3);
-    setTrackIndex(index);
-    setMusicOn(true);
+    playMusic(index);
   };
 
   const musicBody = (
     <div className="win-music">
-      <audio
-        ref={(el) => {
-          audioRef.current = el;
-          if (el) attachMusic(el);
-        }}
-        src={currentTrack?.src}
-        preload="metadata"
-        onTimeUpdate={(event) => setAudioTime(event.currentTarget.currentTime)}
-        onLoadedMetadata={(event) => setAudioDuration(event.currentTarget.duration || 0)}
-        onEnded={() => setTrackIndex((index) => (index + 1) % Math.max(1, tracks.length))}
-        onError={() => { if (musicOn) notify(t.musicFail); }}
-      />
       <div className="win-music-head">
         <div className="win-music-cover" data-playing={musicOn ? 'true' : 'false'}>
           <span>3088</span>
@@ -1282,9 +1210,9 @@ export default function RoomDesktop({
             <span>{formatAudioTime(audioTime)}</span><span>{formatAudioTime(audioDuration)}</span>
           </div>
           <div className="win-music-controls">
-            <button type="button" aria-label="previous" onClick={() => setTrackIndex((index) => (index - 1 + tracks.length) % Math.max(1, tracks.length))}>◀</button>
+            <button type="button" aria-label="previous" onClick={() => prevTrack()}>◀</button>
             <button type="button" className="primary" onClick={toggleMusic}>{musicOn ? t.pause : t.play}</button>
-            <button type="button" aria-label="next" onClick={() => setTrackIndex((index) => (index + 1) % Math.max(1, tracks.length))}>▶</button>
+            <button type="button" aria-label="next" onClick={() => nextTrack()}>▶</button>
           </div>
         </div>
       </div>

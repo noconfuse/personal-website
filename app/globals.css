@@ -130,6 +130,9 @@ html[data-room='on'] .chat-fab-wrap{z-index:210}
 .room-power{white-space:nowrap;color:rgba(127,227,192,.86)}
 .room-power.low{color:#ffd479}
 .room-power.critical{color:#ff8a5c;animation:room-pulse 1.3s ease-in-out infinite}
+/* 屋里在放歌：标一句，让人知道声音是从那台电脑来的，不是页面背景音 */
+.room-music-chip{display:inline-flex;align-items:center;gap:7px;max-width:170px;flex-shrink:0;padding:3px 9px 3px 7px;border:1px solid rgba(127,227,192,.26);border-radius:999px;background:rgba(6,20,20,.55);color:rgba(190,238,220,.82);font-size:9px;letter-spacing:.06em;text-transform:none;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.room-music-chip i{width:5px;height:5px;flex-shrink:0;border-radius:50%;background:#7fe3c0;box-shadow:0 0 8px rgba(127,227,192,.9);animation:room-pulse 1.8s ease-in-out infinite}
 .room-prompt{position:absolute;left:50%;bottom:88px;z-index:7;display:flex;align-items:center;gap:11px;transform:translateX(-50%);padding:11px 17px;border:1px solid rgba(127,227,192,.38);border-radius:3px;background:rgba(4,10,12,.78);backdrop-filter:blur(3px);color:#cdf3e2;font-size:11px;letter-spacing:.1em;white-space:nowrap;animation:room-fade .18s ease}
 .room-prompt i{width:7px;height:7px;border-radius:50%;background:#7fe3c0;box-shadow:0 0 10px rgba(127,227,192,.8);animation:room-pulse 1.6s ease-in-out infinite}
 .room-prompt em{font-style:normal;color:#ffb98a}
@@ -242,7 +245,8 @@ html[data-room='on'] .chat-fab-wrap{z-index:210}
 .room-btn:hover{border-color:#7fe3c0;background:rgba(18,42,36,.72);color:#eafff6}
 .room-btn.primary{border-color:#7fe3c0;background:#7fe3c0;color:#04140e;font-weight:700}
 .room-btn.primary:hover{background:#d8ffb0;border-color:#d8ffb0}
-.room-hud-tools{display:flex;align-items:center;gap:16px}
+.room-hud-tools{display:flex;align-items:center;gap:16px;min-width:0}
+.room-hud-hint{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .room-hud>span:first-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .room-count{color:rgba(127,227,192,.72);letter-spacing:.12em;white-space:nowrap}
 .room-count.complete{color:#ffd479}
@@ -336,7 +340,8 @@ html[data-room='on'] .chat-fab-wrap{z-index:210}
 .win-wallpaper{position:absolute;inset:0;background:radial-gradient(ellipse 48% 62% at 68% 42%,rgba(82,180,225,.58),transparent 62%),radial-gradient(ellipse 42% 52% at 58% 55%,rgba(34,91,168,.72),transparent 70%),linear-gradient(135deg,#06182c 0%,#0a2f52 42%,#0b1c31 100%)}
 .win-wallpaper:after{content:'';position:absolute;inset:0;background:radial-gradient(circle at 50% 48%,transparent 32%,rgba(0,0,0,.42) 100%)}
 .win-wallpaper span{position:absolute;right:8vw;top:20vh;font:700 clamp(120px,20vw,300px)/1 var(--mono);letter-spacing:.16em;color:rgba(215,238,255,.08)}
-.win-icons{position:absolute;top:16px;left:14px;z-index:2;display:flex;flex-direction:column;gap:10px}
+/* 图标排成一列，屏幕矮的时候自动折到第二列——不然下面的应用会被任务栏盖住、点不到 */
+.win-icons{position:absolute;top:16px;left:14px;bottom:58px;z-index:2;display:flex;flex-direction:column;flex-wrap:wrap;align-content:flex-start;gap:10px}
 .win-icons button{display:flex;flex-direction:column;align-items:center;gap:7px;width:88px;padding:10px 4px;border:1px solid transparent;border-radius:5px;background:transparent;color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.8);font:400 12px/1.25 "Segoe UI",system-ui,sans-serif;cursor:pointer;transition:.15s}
 .win-icons button:hover{border-color:rgba(255,255,255,.3);background:rgba(255,255,255,.14)}
 .win-icons i{display:grid;place-items:center;width:48px;height:48px;border-radius:10px;background:rgba(255,255,255,.08)}

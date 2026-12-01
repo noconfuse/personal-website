@@ -18,7 +18,8 @@ import type { RoomCommand } from '@/lib/room-bus';
 import { CLUE_BY_HOTSPOT } from '@/lib/story-clues';
 import { parseArticle } from './article';
 import RoomDesktop from './RoomDesktop';
-import { updateMusicListener } from './music-spatial';
+import { disposeMusic, pause as pauseMusic, setMusicSink, useMusicPlaying, useMusicTitle } from './music-player';
+import { attachListener, bindMusicSource, disposeSpatialAudio, resumeAudio, setAudioMuted } from './spatial-audio';
 import {
   POWER_CRITICAL,
   POWER_LOW,
@@ -135,6 +136,8 @@ export default function RoomExperience({
   const controlRef = useRef<RoomScene['control'] | null>(null);
 
   const roomState = useRoomState();
+  const musicPlaying = useMusicPlaying();
+  const musicTitle = useMusicTitle();
   const copy = ROOM_COPY[locale];
   const panels = copy.panels;
   const inside = phase === 'inside';
@@ -348,6 +351,8 @@ export default function RoomExperience({
     const next = !muted;
     setMuted(next);
     audioRef.current?.setMuted(next);
+    // 喇叭按钮关掉的是整个房间的声音，包括电脑放的歌
+    setAudioMuted(next);
   }, [muted]);
 
   /** 点机器人胸口那个核心：开要确认，关直接关 */
@@ -423,6 +428,24 @@ export default function RoomExperience({
     }
     if (openRef.current === 'computer') closePanel();
   }, [roomState.power, roomState.lightLevel, robotOn, closePanel]);
+
+  // 电脑放歌也吃电：一直放着，电池掉得比待机快一些
+  useEffect(() => {
+    if (!musicPlaying) return;
+    const timer = window.setInterval(() => consumePower(0.05), 4000);
+    return () => window.clearInterval(timer);
+  }, [musicPlaying]);
+
+  // 断电就唱不动了：声音停下，但曲目还留在那儿，等来电
+  useEffect(() => {
+    if (musicPlaying && roomState.power <= POWER_CRITICAL) pauseMusic();
+  }, [roomState.power, musicPlaying]);
+
+  // 离开房间：音频图和播放器一起收掉
+  useEffect(() => () => {
+    disposeMusic();
+    disposeSpatialAudio();
+  }, []);
 
   // 开关关掉或离开房间：字幕和声音都立刻收掉
   useEffect(() => {
@@ -546,6 +569,13 @@ export default function RoomExperience({
     camera.position.copy(CAMERA_POS);
     camera.rotation.order = 'YXZ';
 
+    // 3D 音频：listener 挂在相机上（人头会转），声源挂在电脑那个 group 上
+    attachListener(camera);
+    setMusicSink({
+      attach: (element) => bindMusicSource(element, room.musicAnchor),
+      resume: resumeAudio,
+    });
+
     const raycaster = new THREE.Raycaster();
     // 只有第 1 层的拾取盒会被射线命中
     raycaster.layers.set(1);
@@ -585,8 +615,6 @@ export default function RoomExperience({
     let frameCount = 0;
     let pickTick = 0;
     const started = performance.now();
-    const forwardVec = new THREE.Vector3();
-    const upVec = new THREE.Vector3(0, 1, 0);
     const loop = (now: number) => {
       const elapsed = (now - started) / 1000;
       const view = viewRef.current;
@@ -595,16 +623,6 @@ export default function RoomExperience({
       // 一点点呼吸感的晃动，让画面不像静止的图
       camera.rotation.y = view.yaw + Math.sin(elapsed * 0.24) * 0.005;
       camera.rotation.x = view.pitch + Math.sin(elapsed * 0.17) * 0.0026;
-
-      // 音乐是电脑位置发出的声源：让听者跟着相机走
-      if (pickTick % 3 === 0) {
-        camera.getWorldDirection(forwardVec);
-        updateMusicListener(
-          { x: camera.position.x, y: camera.position.y, z: camera.position.z },
-          { x: forwardVec.x, y: forwardVec.y, z: forwardVec.z },
-          { x: upVec.x, y: upVec.y, z: upVec.z },
-        );
-      }
 
       room.update(elapsed);
       renderer.render(room.scene, camera);
@@ -1047,6 +1065,12 @@ export default function RoomExperience({
                 {copy.hud.power} {Math.round(roomState.power)}%{roomState.power <= POWER_CRITICAL ? ` · ${copy.hud.criticalPower}` : roomState.power <= POWER_LOW ? ` · ${copy.hud.lowPower}` : ''}
               </span>
               <span className="room-hud-hint">{copy.hud.hint}</span>
+              {musicPlaying && musicTitle && (
+                <span className="room-music-chip" title={musicTitle}>
+                  <i aria-hidden="true" />
+                  {musicTitle}
+                </span>
+              )}
               <span className={`room-count${found.length >= total ? ' complete' : ''}`}>{copy.hud.found} {found.length}/{total}</span>
               <button className="room-sound" type="button" onClick={toggleMute} aria-pressed={!muted}>
                 <i aria-hidden="true" className={muted ? 'off' : ''} />

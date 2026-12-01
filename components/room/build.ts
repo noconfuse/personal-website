@@ -54,6 +54,8 @@ export type RoomScene = {
   setRobotPowered: (powered: boolean) => void;
   /** 断电：顶灯灭、屏幕灭；环境光保留 */
   setBlackout: (active: boolean) => void;
+  /** 电脑这个 group：房间里的音乐声源就挂在它身上 */
+  musicAnchor: THREE.Object3D;
   /** 给电脑终端用的受控场景接口 */
   control: RoomControl;
   dispose: () => void;
@@ -1431,5 +1433,5 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
     });
   }
 
-  return { scene, hotspots, update, setHover, setBoxOpen, setRobotActive, setRobotPowered, setBlackout, control, dispose };
+  return { scene, hotspots, update, setHover, setBoxOpen, setRobotActive, setRobotPowered, setBlackout, musicAnchor: computer, control, dispose };
 }

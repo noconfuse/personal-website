@@ -5,3 +5,4 @@ local
 out
 tsconfig.tsbuildinfo
 .env*.local
+.workbuddy-ai
