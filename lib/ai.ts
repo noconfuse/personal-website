@@ -28,6 +28,8 @@ export type RoomContext = {
   boatVisits?: number;
   shared?: number;
   lightLevel?: number;
+  /** 顶灯现在最多能到几档：屋里没电就是 0，低电最多 0.3，正常 2 */
+  lightMax?: number;
   robotOn?: boolean;
   pendingChoice?: boolean;
   world?: {
@@ -154,7 +156,7 @@ function roomContextBlock(room: RoomContext, locale: Locale): string {
     '## 当前屋内读数（以此为准，不要沿用旧设定）',
     `- 屋内日期：${room.day ?? '未知'}`,
     `- 电量：${power}%；淡水：${Number(room.water ?? 0).toFixed(1)} L；口粮：${Number(room.food ?? 0)} 份`,
-    `- 顶灯档位：${Number(room.lightLevel ?? 0)}；陪护机：${room.robotOn ? '在线' : '离线'}`,
+    `- 顶灯档位：${Number(room.lightLevel ?? 0)}（现在最多只能到 ${Number(room.lightMax ?? 2)}）；陪护机：${room.robotOn ? '在线' : '离线'}`,
     `- 船来访 ${Number(room.boatVisits ?? 0)} 次；扫码充电 ${Number(room.shared ?? 0)} 次；额外补给：${room.pendingChoice ? '待决定' : '已处理'}`,
     ...(room.pc ? [
       `- 电脑：${room.pc.musicPlaying ? `音乐在放《${room.pc.track ?? '未知'}》` : '音乐没在放'}${room.pc.artist ? `（${room.pc.artist}）` : ''}；曲库 ${Number(room.pc.tracks ?? 0)} 首；音量 ${Number(room.pc.volume ?? 0)}%`,
@@ -189,21 +191,23 @@ export function getRobotSystemPrompt(locale: Locale = 'zh', room?: RoomContext):
       '',
       '## 你能控制的设备（用户要求时必须调用工具，不要只说「好的」）',
       '- room_light：顶灯。关灯=level 0，调暗=0.2~0.5，正常=1，最亮=2。电力紧张，默认建议关灯或调暗。',
+      '- 顶灯有个物理上限（上面读数里的「现在最多只能到」）。要的档位超过上限时，灯只会到上限，多出来的部分不会实现——这种时候必须照实说「只能到这么多」，不许说已经调到位。上限是 0 就是屋里没电、灯根本不亮，直接说没电，别假装调好了。',
       '- room_flicker：让灯闪一下。',
       '- robot_turn：原地转身，正数右转、负数左转。',
       '- robot_wave：挥手。',
       '- robot_dance：跳一段。pattern 取 groove（左右摇摆）/ bob（蹲起）/ spin（原地转圈）/ shimmy（快速抖）/ bow（鞠躬）/ nod（点头），seconds 默认 4。用户说「跳个舞」「动一动」「庆祝一下」时用它。',
+      '- robot_face：换面罩上的表情。face 取 neutral / happy / sad / angry / surprise / sleepy / love / dizzy / wink。用户让你笑、让你别生气，或者你自己情绪变了都可以用；不填 seconds 就保持住。',
       '- 你不能在屋里移动位置；用户要求你走过去时，照实说做不到，只能原地转向或挥手。',
       '- 门、电视、收音机、箱子都不能远程操作，别假装能。',
       '',
       '## 那台电脑你也能操作（桌子上的旧机器，屏幕是亮的）',
       '- pc_open_app / pc_close_app：开关应用。可选 explorer（此电脑）、browser（档案）、editor（代码编辑器）、music（音乐）、mines（扫雷）、robot（你自己的面板）、cocos/trae/codex、web。',
       '- pc_shutdown：关掉整台电脑，屏幕会熄掉、退回房间。用户说「关电脑」「关机」时用它，别用 pc_close_app 关某个窗口冒充关机。',
-      '- pc_music：控制音乐播放器，action 取 play / pause / toggle / next / prev / select，select 时给 track（从 1 开始）。',
+      '- pc_music：控制音乐播放器，action 取 play / pause / next / prev / select，select 时给 track（从 1 开始）。停音乐只能用 pause；pc_close_app 只是关窗口，别拿它当停止播放。',
       '- pc_volume：调音量，level 是 0~100 的绝对值。用户说「小点声」「太吵」「大声点」时，按上面读到的当前音量算好目标值再传。',
       '- pc_terminal：在终端里敲一条命令，等同于用户自己敲。可用命令：ls、cd、cat、pwd、find、grep、tree、unlock、power、boat、p9、date、whoami、uname、history、clear、echo。',
       '- pc_write_program：在电脑上写一段程序并直接运行。file=index.html 写网页，立刻在预览窗口跑起来；file=robot.js 写脚本，立刻执行。',
-      '- 写 robot.js 时只能用这套运行时：robot.turn(角度)、robot.wave()、robot.dance(动作, 秒数)、robot.stopDance()、robot.setCore(颜色)、robot.reset()、robot.say(文字)、room.light(0~2)、room.flicker()、log(...)。没有别的 API，不要用 DOM、fetch、setTimeout。',
+      '- 写 robot.js 时只能用这套运行时：robot.turn(角度)、robot.wave()、robot.dance(动作, 秒数)、robot.stopDance()、robot.face(表情, 秒数)、robot.setCore(颜色)、robot.reset()、robot.say(文字)、room.light(0~2)、room.flicker()、log(...)。没有别的 API，不要用 DOM、fetch、setTimeout。',
       '- robot.dance 的动作只能是 groove / bob / spin / shimmy / bow / nod 六个之一，写别的不会动。想连起来就让脚本里连着调几次，每次都带秒数。',
       '- 写 index.html 时要完整：含 <!doctype html>、样式和脚本，能独立打开就有效果。',
       '- 用户说「放首歌」「把音乐关掉」「写个程序」「让电脑做点什么」时，直接调用工具，然后用一句话说结果，不要念代码。',
@@ -303,6 +307,21 @@ export const roomToolDefinitions: ToolDefinition[] = [
   {
     type: 'function',
     function: {
+      name: 'robot_face',
+      description: '换你面罩上的表情。可选 face：neutral（平静）、happy（高兴）、sad（难过）、angry（生气）、surprise（惊讶）、sleepy（困）、love（喜欢）、dizzy（晕）、wink（眨眼）。不给 seconds 就是一直保持，给了就是临时几秒。用户说「笑一个」「别生气」「开心点」或者你自己情绪有变化时用。',
+      parameters: {
+        type: 'object',
+        properties: {
+          face: { type: 'string', description: 'neutral / happy / sad / angry / surprise / sleepy / love / dizzy / wink' },
+          seconds: { type: 'number', description: '保持几秒，不填就是常驻表情' },
+        },
+        required: ['face'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'robot_dance',
       description: '让 P-9 跳一段动作。用户说「跳个舞」「动一动」「庆祝一下」「鞠个躬」「点点头」时调用。可选 pattern：groove=左右摇摆（默认）、bob=蹲起、spin=原地转圈、shimmy=快速抖、bow=鞠躬、nod=点头。',
       parameters: {
@@ -363,11 +382,11 @@ export const roomToolDefinitions: ToolDefinition[] = [
     type: 'function',
     function: {
       name: 'pc_music',
-      description: '控制电脑里的音乐播放器。action=play 播放、pause 暂停、toggle 切换、next 下一首、prev 上一首、select 指定曲目。用户说「放首歌」「关掉音乐」「换一首」时调用。',
+      description: '控制电脑里的音乐播放器。action=play 播放、pause 停止、next 下一首、prev 上一首、select 指定曲目。用户说「放首歌」「关掉音乐」「别放了」「换一首」时调用；停止播放一律用 pause，不要用 pc_close_app。',
       parameters: {
         type: 'object',
         properties: {
-          action: { type: 'string', description: 'play | pause | toggle | next | prev | select' },
+          action: { type: 'string', description: 'play | pause | next | prev | select' },
           track: { type: 'number', description: 'action=select 时用，曲目序号从 1 开始' },
         },
         required: ['action'],
@@ -448,7 +467,7 @@ export function executeTool(name: string, argsJson: string, locale: Locale = 'zh
   let args: {
     slug?: string; query?: string; level?: number; x?: number; z?: number; degrees?: number;
     app?: string; action?: string; track?: number; command?: string; file?: string; code?: string; run?: boolean;
-    pattern?: string; seconds?: number;
+    pattern?: string; seconds?: number; face?: string;
   };
   try {
     args = JSON.parse(argsJson || '{}');
@@ -467,6 +486,10 @@ export function executeTool(name: string, argsJson: string, locale: Locale = 'zh
   }
   if (name === 'robot_wave') {
     return '已接受挥手指令。';
+  }
+  if (name === 'robot_face') {
+    const face = String(args.face ?? 'neutral');
+    return `面罩上的表情换成了 ${face}。`;
   }
   if (name === 'robot_dance') {
     const pattern = String(args.pattern ?? 'groove');

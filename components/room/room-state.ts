@@ -558,6 +558,8 @@ export type RoomContext = {
   boatVisits: number;
   shared: number;
   lightLevel: number;
+  /** 顶灯现在最多能到几档：没电是 0，低电 0.3，正常 2 */
+  lightMax: number;
   robotOn: boolean;
   pendingChoice: boolean;
   world: {
@@ -603,6 +605,7 @@ export function getRoomContext(locale: 'zh' | 'en'): RoomContext {
     boatVisits: state.boatVisits,
     shared: state.shared,
     lightLevel: state.lightLevel,
+    lightMax: maxLightLevel(),
     robotOn: state.robotOn,
     pendingChoice: Boolean(state.pendingChoice),
     world: {

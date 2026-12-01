@@ -11,7 +11,7 @@ import * as THREE from 'three';
 import type { Locale } from '@/config/site';
 import { ROOM_COPY, type HotspotId } from './copy';
 import { buildRoomCanvases } from './textures';
-import { buildRoom, CAMERA_POS, isDancePattern, type RoomScene } from './build';
+import { buildRoom, CAMERA_POS, isDancePattern, isFaceKind, type RoomScene } from './build';
 import { createAudioEngine, type AudioEngine } from './audio';
 import { speakText, stopSpeech } from '@/lib/client-tts';
 import type { RoomCommand, PcCommand } from '@/lib/room-bus';
@@ -131,6 +131,9 @@ export default function RoomExperience({
   const roomRef = useRef<RoomScene | null>(null);
   const audioRef = useRef<AudioEngine | null>(null);
   const hoverRef = useRef<HotspotId | null>(null);
+  /** 断电前顶灯是几档：来电了要按这个恢复 */
+  const litLevelRef = useRef(0);
+  const wasBlackoutRef = useRef(false);
   const openRef = useRef<HotspotId | null>(null);
   const phaseRef = useRef<Phase>('inside');
   const pointerRef = useRef(new THREE.Vector2(0, 0));
@@ -300,6 +303,13 @@ export default function RoomExperience({
         showRobotNotice(command.text);
         return;
       }
+      // 关掉播放器就是「别放了」：不管桌面开没开，歌都先停掉
+      if (command.type === 'pc.close' && command.app === 'music') {
+        pauseMusic();
+        if (openRef.current) emitPcCommand(command);
+        recordRoomEvent('control', 'pc.music', { zh: '音乐停了。', en: 'The music stopped.' });
+        return;
+      }
 
       // 剩下的都要看见屏幕：开应用、跑终端、写程序
       const needsScreen = command.type === 'pc.open' || command.type === 'pc.write' || command.type === 'pc.terminal';
@@ -349,6 +359,12 @@ export default function RoomExperience({
         consumePower(0.2 + seconds * 0.12);
         control.robot.dance(isDancePattern(command.pattern) ? command.pattern : 'groove', seconds);
         recordRoomEvent('control', 'robot.dance', { zh: '陪护机动了起来。', en: 'P-9 started moving.' });
+        break;
+      }
+      case 'robot.face': {
+        consumePower(0.05);
+        control.robot.setFace(isFaceKind(command.face) ? command.face : 'neutral', command.hold);
+        recordRoomEvent('control', 'robot.face', { zh: '陪护机的表情变了。', en: 'P-9’s face changed.' });
         break;
       }
       case 'robot.setCore':
@@ -450,6 +466,11 @@ export default function RoomExperience({
         print('DANCE:', name, `${Number(seconds) || 4}s`);
       },
       stopDance: () => control.robot.stopDance(),
+      face: (kind: unknown, hold: unknown) => {
+        const name = String(kind ?? 'neutral');
+        applyRoomCommand({ type: 'robot.face', face: name, hold: Number(hold) || undefined });
+        print('FACE:', name);
+      },
       setCore: (color: unknown) => applyRoomCommand({ type: 'robot.setCore', color: String(color ?? '') }),
       reset: () => applyRoomCommand({ type: 'robot.reset' }),
       say: (text: unknown) => {
@@ -546,7 +567,20 @@ export default function RoomExperience({
   // 电量见底：顶灯灭、机器人停机、电脑退出桌面；环境光（窗缝的海光）留着，看得见屋子
   useEffect(() => {
     const blackout = roomState.power <= POWER_CRITICAL;
-    roomRef.current?.control.room.light(blackout ? 0 : roomState.lightLevel);
+    const wasBlackout = wasBlackoutRef.current;
+    wasBlackoutRef.current = blackout;
+
+    // 断电时账本里那一档会被压到 0，来电后要按原样恢复，否则屋里永远是黑的
+    if (blackout) {
+      if (roomState.lightLevel > 0) litLevelRef.current = roomState.lightLevel;
+    } else if (wasBlackout && roomState.lightLevel === 0 && litLevelRef.current > 0) {
+      setLightLevel(litLevelRef.current);
+      return;
+    }
+    if (roomState.lightLevel > 0) litLevelRef.current = roomState.lightLevel;
+
+    const level = blackout ? 0 : Math.min(roomState.lightLevel, maxLightLevel());
+    roomRef.current?.control.room.light(level);
     roomRef.current?.setBlackout(blackout);
     if (!blackout) return;
     if (robotOn) {

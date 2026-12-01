@@ -23,6 +23,26 @@ export function isDancePattern(value: unknown): value is DancePattern {
   return typeof value === 'string' && (DANCE_PATTERNS as string[]).includes(value);
 }
 
+/** 面罩上能画出来的表情 */
+export type FaceKind = 'neutral' | 'happy' | 'sad' | 'angry' | 'surprise' | 'sleepy' | 'love' | 'dizzy' | 'wink';
+export const FACE_KINDS: FaceKind[] = ['neutral', 'happy', 'sad', 'angry', 'surprise', 'sleepy', 'love', 'dizzy', 'wink'];
+
+export function isFaceKind(value: unknown): value is FaceKind {
+  return typeof value === 'string' && (FACE_KINDS as string[]).includes(value);
+}
+
+const FACE_COLOR: Record<FaceKind, string> = {
+  neutral: '#4ff0d0',
+  happy: '#4ff0d0',
+  sad: '#7fb2ff',
+  angry: '#ff7a5c',
+  surprise: '#7ff3ff',
+  sleepy: '#8fa6a0',
+  love: '#ff8fb0',
+  dizzy: '#ffd166',
+  wink: '#4ff0d0',
+};
+
 /** 电脑终端里能调用的「场景 API」：只暴露这些，不让代码碰渲染器 */
 export type RoomControl = {
   robot: {
@@ -36,6 +56,8 @@ export type RoomControl = {
     dance: (pattern: DancePattern, seconds?: number) => void;
     /** 停下正在跳的动作 */
     stopDance: () => void;
+    /** 换面罩上的表情；给 hold（秒）就是临时的，不给就换成常驻表情 */
+    setFace: (kind: FaceKind, hold?: number) => void;
     /** 换胸腔核心的颜色，颜色名或 #rrggbb */
     setCore: (color: string) => void;
     /** 回到废铁堆里的样子 */
@@ -154,6 +176,13 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   let dancePattern: DancePattern | null = null;
   let danceStart = 0;
   let danceEnd = 0;
+  // 表情：一张 canvas 贴图，改内容就换脸；临时表情到期会退回常驻那张
+  let faceKind: FaceKind = 'neutral';
+  let faceHold: FaceKind = 'neutral';
+  let faceUntil = 0;
+  let blinkAt = 0;
+  let blinkUntil = 0;
+  let faceSignatureCache = '';
   let coreOverride: THREE.Color | null = null;
   let lightLevel = 1;
   let flickerUntil = 0;
@@ -989,17 +1018,128 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   head.rotation.y = 0.18;
   robot.add(head);
   const visorMat = new THREE.MeshBasicMaterial({ color: 0x2a6b64, toneMapped: false });
-  const visor = box(0.3, 0.1, 0.02, visorMat);
-  at(visor, 0, 1.38, 0.158);
+  const visor = box(0.3, 0.13, 0.02, visorMat);
+  at(visor, 0, 1.375, 0.158);
   visor.rotation.y = 0.18;
   robot.add(visor);
-  const visorLine = box(0.26, 0.014, 0.022, techGlow);
-  at(visorLine, 0, 1.385, 0.172);
-  visorLine.rotation.y = 0.18;
-  robot.add(visorLine);
+
+  // 面罩上贴一块 canvas：表情是画上去的，改一张图就换一张脸
+  const faceCanvas = document.createElement('canvas');
+  faceCanvas.width = 288;
+  faceCanvas.height = 120;
+  const faceCtx = faceCanvas.getContext('2d');
+  const faceTex = new THREE.CanvasTexture(faceCanvas);
+  faceTex.colorSpace = THREE.SRGBColorSpace;
+  const face = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.288, 0.12),
+    new THREE.MeshBasicMaterial({ map: faceTex, transparent: true, toneMapped: false, depthWrite: false }),
+  );
+  at(face, 0, 1.375, 0.172);
+  face.rotation.y = 0.18;
+  robot.add(face);
+
   const visorLight = new THREE.PointLight(0x4ff0d0, 0.7, 1.2, 2);
   at(visorLight, 0, 1.38, 0.3);
   robot.add(visorLight);
+
+  /**
+   * 把一张脸画到面罩的 canvas 上。
+   * 只用线条和圆点拼，够表达情绪就行——这台机器的屏幕本来就旧。
+   */
+  function paintFace(kind: FaceKind, blink: boolean, talk: boolean): void {
+    const ctx = faceCtx;
+    if (!ctx) return;
+    ctx.clearRect(0, 0, 288, 120);
+    const color = FACE_COLOR[kind];
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = 10;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    const L = 92;
+    const R = 196;
+    const Y = 46;
+    const line = (x1: number, y1: number, x2: number, y2: number) => {
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+    };
+    const curve = (x1: number, y1: number, cx: number, cy: number, x2: number, y2: number) => {
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.quadraticCurveTo(cx, cy, x2, y2); ctx.stroke();
+    };
+    const dot = (x: number, y: number, r: number) => {
+      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+    };
+
+    // 眼睛
+    if (blink) {
+      line(L - 18, Y, L + 18, Y);
+      line(R - 18, Y, R + 18, Y);
+    } else if (kind === 'happy' || kind === 'wink') {
+      curve(L - 18, Y + 7, L, Y - 15, L + 18, Y + 7);
+      if (kind === 'wink') line(R - 18, Y, R + 18, Y);
+      else curve(R - 18, Y + 7, R, Y - 15, R + 18, Y + 7);
+    } else if (kind === 'sad') {
+      curve(L - 18, Y - 6, L, Y + 15, L + 18, Y - 6);
+      curve(R - 18, Y - 6, R, Y + 15, R + 18, Y - 6);
+    } else if (kind === 'angry') {
+      line(L - 18, Y - 13, L + 16, Y + 9);
+      line(R + 18, Y - 13, R - 16, Y + 9);
+    } else if (kind === 'surprise') {
+      dot(L, Y, 13);
+      dot(R, Y, 13);
+    } else if (kind === 'sleepy') {
+      line(L - 18, Y, L + 18, Y);
+      line(R - 18, Y, R + 18, Y);
+      line(L - 12, Y + 9, L + 12, Y + 9);
+      line(R - 12, Y + 9, R + 12, Y + 9);
+    } else if (kind === 'love') {
+      const heart = (x: number, y: number) => {
+        ctx.beginPath();
+        ctx.moveTo(x, y + 12);
+        ctx.bezierCurveTo(x - 22, y - 4, x - 10, y - 18, x, y - 7);
+        ctx.bezierCurveTo(x + 10, y - 18, x + 22, y - 4, x, y + 12);
+        ctx.fill();
+      };
+      heart(L, Y);
+      heart(R, Y);
+    } else if (kind === 'dizzy') {
+      line(L - 14, Y - 14, L + 14, Y + 14);
+      line(L + 14, Y - 14, L - 14, Y + 14);
+      line(R - 14, Y - 14, R + 14, Y + 14);
+      line(R + 14, Y - 14, R - 14, Y + 14);
+    } else {
+      // neutral
+      line(L, Y - 14, L, Y + 14);
+      line(R, Y - 14, R, Y + 14);
+    }
+
+    // 嘴
+    if (talk) {
+      ctx.beginPath();
+      ctx.ellipse(144, 92, 13, 9, 0, 0, Math.PI * 2);
+      ctx.fill();
+      return;
+    }
+    if (kind === 'happy' || kind === 'wink' || kind === 'love') {
+      curve(120, 84, 144, 108, 168, 84);
+    } else if (kind === 'sad') {
+      curve(120, 98, 144, 74, 168, 98);
+    } else if (kind === 'surprise') {
+      ctx.beginPath();
+      ctx.ellipse(144, 92, 9, 13, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (kind === 'dizzy') {
+      curve(122, 92, 133, 82, 144, 92);
+      curve(144, 92, 155, 102, 166, 92);
+    } else if (kind === 'sleepy') {
+      line(132, 92, 156, 92);
+    } else if (kind === 'angry') {
+      line(126, 96, 162, 96);
+    } else {
+      line(124, 92, 164, 92);
+    }
+  }
+
 
   const antenna = cyl(0.006, 0.006, 0.34, MAT.metal, 6);
   at(antenna, 0.11, 1.64, -0.02);
@@ -1053,6 +1193,9 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   faceCamera(robot);
   const robotBaseYaw = robot.rotation.y;
   shade(robot, true, true);
+  // 面罩是透明贴图，别让它投出一块方形阴影
+  face.castShadow = false;
+  face.receiveShadow = false;
   scene.add(robot);
 
   register('robot', robot, [0, 0.85, 0.05], [0.8, 1.5, 0.6]);
@@ -1335,6 +1478,27 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
       material.color.setHex(on ? 0x4ff0d0 : 0x12302e);
     });
 
+    // 面罩表情：临时表情到期退回常驻那张；闲着会自己眨眼，说话时嘴动
+    if (faceUntil && elapsed >= faceUntil) {
+      faceKind = faceHold;
+      faceUntil = 0;
+    }
+    if (elapsed >= blinkAt) {
+      blinkUntil = elapsed + 0.13;
+      blinkAt = elapsed + 2.2 + Math.random() * 3.6;
+    }
+    const blinking = robotPowered && !robotActive && elapsed < blinkUntil;
+    const talking = robotPowered && robotActive && Math.floor(elapsed * 7) % 2 === 0;
+    const faceSignature = `${robotPowered ? faceKind : 'off'}|${blinking ? 1 : 0}|${talking ? 1 : 0}`;
+    if (faceSignature !== faceSignatureCache) {
+      faceSignatureCache = faceSignature;
+      face.visible = robotPowered;
+      if (robotPowered) {
+        paintFace(faceKind, blinking, talking);
+        faceTex.needsUpdate = true;
+      }
+    }
+
     // 终端指令：走位 / 转身 / 挥手都做缓动，像一台旧机器在费力地动
     robot.position.x += (robotTargetX - robot.position.x) * Math.min(1, dt * 3.4);
     robot.position.z += (robotTargetZ - robot.position.z) * Math.min(1, dt * 3.4);
@@ -1458,6 +1622,9 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
       },
       wave() {
         robotWave = 1;
+        // 打招呼的时候笑一下，两秒后收回常驻表情
+        faceKind = 'happy';
+        faceUntil = (last < 0 ? 0 : last) + 2;
       },
       dance(pattern, seconds) {
         if (!isDancePattern(pattern)) return;
@@ -1466,9 +1633,25 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
         dancePattern = pattern;
         danceStart = now;
         danceEnd = now + length;
+        faceKind = pattern === 'bow' ? 'wink' : pattern === 'spin' ? 'dizzy' : 'happy';
+        faceUntil = now + length;
       },
       stopDance() {
         dancePattern = null;
+      },
+      setFace(kind, hold) {
+        if (!isFaceKind(kind)) return;
+        const now = last < 0 ? 0 : last;
+        const seconds = Number(hold);
+        if (Number.isFinite(seconds) && seconds > 0) {
+          faceKind = kind;
+          faceUntil = now + Math.min(60, seconds);
+          return;
+        }
+        // 没给时长就是换成常驻表情
+        faceHold = kind;
+        faceKind = kind;
+        faceUntil = 0;
       },
       setCore(color) {
         try {
@@ -1483,6 +1666,9 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
         robotTurn = 0;
         robotWave = 0;
         dancePattern = null;
+        faceKind = 'neutral';
+        faceHold = 'neutral';
+        faceUntil = 0;
         coreOverride = null;
         lightLevel = 1;
         flickerUntil = 0;

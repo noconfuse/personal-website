@@ -122,8 +122,8 @@ export function useChat(initialGreeting: string, options: ChatOptions = {}) {
         });
 
         if (!response.ok) {
-          const data = await response.json().catch(() => ({ error: '请求失败' }));
-          throw new Error(data.error || '请求失败');
+          const data = await response.json().catch(() => ({ error: '' }));
+          throw new Error(data.error || `请求失败（${response.status}）`);
         }
 
         const reader = response.body!.getReader();

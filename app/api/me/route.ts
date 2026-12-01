@@ -9,6 +9,8 @@ const DEEPSEEK_URL = 'https://api.deepseek.com/chat/completions';
 const MODEL = 'deepseek-chat';
 /** 防止模型无限连环调工具 */
 const MAX_TOOL_ROUNDS = 3;
+/** 上游单次请求的上限：超时就当失败，别让整个请求悬着 */
+const UPSTREAM_TIMEOUT_MS = 45_000;
 
 /** 限流：IP 维度，每分钟 6 次、每天 60 次 */
 const rateBuckets = new Map<string, { minute: number; minuteCount: number; day: number; dayCount: number }>();
@@ -133,6 +135,7 @@ function sanitizeRoomContext(input: unknown): RoomContext | undefined {
     boatVisits: clamp(Math.floor(num('boatVisits', 0)), 0, 9999),
     shared: clamp(Math.floor(num('shared', 0)), 0, 9999),
     lightLevel: clamp(num('lightLevel', 0), 0, 2),
+    lightMax: clamp(num('lightMax', 2), 0, 2),
     robotOn: Boolean(data.robotOn),
     pendingChoice: Boolean(data.pendingChoice),
     world,
@@ -151,7 +154,29 @@ async function upstreamChat(messages: ChatMessage[], stream: boolean, tools: Too
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.DEEPSEEK_API_KEY}` },
     body: deepseekBody(messages, stream, tools),
+    // 上游偶尔会挂住不返回；不给上限的话整个请求会被平台掐掉，前端只看到「请求失败」
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
   });
+}
+
+/**
+ * 上游偶尔抖一下（连接被重置、5xx）。重试一次就能救回大部分，
+ * 重试还不行才把错误抛给前端。
+ */
+async function upstreamChatRetry(messages: ChatMessage[], stream: boolean, tools: ToolDefinition[] = toolDefinitions) {
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const response = await upstreamChat(messages, stream, tools);
+      if (response.ok || response.status < 500) return response;
+      lastError = new Error(`upstream ${response.status}`);
+      // 5xx 才重试；4xx 是我们自己的问题，重试没意义
+      await response.body?.cancel().catch(() => undefined);
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('upstream failed');
 }
 
 /** 把模型工具调用翻译成前端房间指令，随回答流一起下发 */
@@ -177,6 +202,16 @@ function roomCommandFor(name: string, argsJson: string): Record<string, unknown>
       const allowed = ['groove', 'bob', 'spin', 'shimmy', 'bow', 'nod'];
       const pattern = str('pattern');
       return { type: 'robot.dance', pattern: allowed.includes(pattern) ? pattern : 'groove', seconds: clamp(num('seconds', 4), 0.6, 30) };
+    }
+    case 'robot_face': {
+      const allowed = ['neutral', 'happy', 'sad', 'angry', 'surprise', 'sleepy', 'love', 'dizzy', 'wink'];
+      const face = str('face');
+      const seconds = num('seconds', 0);
+      return {
+        type: 'robot.face',
+        face: allowed.includes(face) ? face : 'neutral',
+        ...(seconds > 0 ? { hold: clamp(seconds, 1, 60) } : {}),
+      };
     }
 
     case 'pc_open_app': {
@@ -265,7 +300,7 @@ export async function POST(request: NextRequest) {
     let round = 0;
     // eslint-disable-next-line no-constant-condition
     while (true) {
-      const response = await upstreamChat(messages, false, tools);
+      const response = await upstreamChatRetry(messages, false, tools);
       if (!response.ok) {
         const detail = await response.text().catch(() => '');
         console.error('DeepSeek error:', response.status, detail.slice(0, 300));
@@ -278,7 +313,7 @@ export async function POST(request: NextRequest) {
       if (!toolCalls?.length || round >= MAX_TOOL_ROUNDS) {
         // 不需要工具：把模型答案直接推给流式阶段重放，保证前端拿到统一的流式体验
         if (choice?.content) {
-          const replay = await upstreamChat(messages, true, tools);
+          const replay = await upstreamChatRetry(messages, true, tools);
           if (replay.ok && replay.body) {
             // P-9 的工具调用先转成房间指令，混在 SSE 里前端收到后立刻执行
             const encoder = new TextEncoder();
