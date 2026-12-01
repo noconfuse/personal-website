@@ -8,14 +8,18 @@ import { buildMetadata, sharedMetadataFields } from '@/lib/metadata';
 export function HomePage({ locale }: { locale: Locale }) {
   const config = getSiteConfig(locale);
 
-  const works: RoomWork[] = getItems('project', locale).map((item) => ({
-    title: String(item.title),
-    year: item.date.slice(0, 4),
-    description: String(item.description ?? ''),
-    tags: item.tags,
-    link: item.link,
-    github: item.github,
-  }));
+  const works: RoomWork[] = getItems('project', locale).map((item) => {
+    const full = getItem('project', item.slug, locale);
+    return {
+      title: String(item.title),
+      year: item.date.slice(0, 4),
+      description: String(item.description ?? ''),
+      tags: item.tags,
+      link: item.link,
+      github: item.github,
+      content: full ? full.content : '',
+    };
+  });
 
   const posts: RoomPost[] = getItems('post', locale).map((item) => {
     const full = getItem('post', item.slug, locale);

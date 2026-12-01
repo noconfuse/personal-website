@@ -11,7 +11,7 @@ import type { RoomState, BoatChoice } from './room-state';
 import { POWER_CRITICAL, applyBoatChoice, canOperateRobot, consumePower, markDiscovered } from './room-state';
 import { parseArticle } from './article';
 
-type Work = { title: string; year: string; description: string; tags: string[]; link?: string; github?: string };
+type Work = { title: string; year: string; description: string; tags: string[]; link?: string; github?: string; content?: string };
 type Post = { title: string; date: string; description: string; readingTime: string; tags: string[]; content: string };
 type Profile = { intro: string; facts: ReadonlyArray<readonly [string, string]> };
 type MusicTrack = { src: string; title: string; artist?: string };
@@ -867,10 +867,22 @@ export default function RoomDesktop({
           const work = workIndex !== null ? works[workIndex] : null;
           const post = postIndex !== null ? posts[postIndex] : null;
           if (work) {
+            const article = work.content ? parseArticle(work.content) : [];
             return (
               <>
                 <button className="room-back" type="button" onClick={() => setWorkIndex(null)}>← {copy.back}</button>
-                <p className="room-panel-lead">{work.description}</p>
+                {article.length > 0 ? (
+                  <div className="room-article">
+                    {article.map((block, index) => {
+                      if (block.kind === 'h') return <h3 key={index}>{block.text}</h3>;
+                      if (block.kind === 'quote') return <blockquote key={index}>{block.text}</blockquote>;
+                      if (block.kind === 'li') return <p className="room-article-item" key={index}>{block.text}</p>;
+                      return <p key={index}>{block.text}</p>;
+                    })}
+                  </div>
+                ) : (
+                  <p className="room-panel-lead">{work.description}</p>
+                )}
                 <ul className="room-tags">{work.tags.map((tag) => <li key={tag}>{tag}</li>)}</ul>
                 {work.link || work.github ? (
                   <div className="room-actions">

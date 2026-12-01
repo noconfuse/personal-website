@@ -46,6 +46,8 @@ export type RoomWork = {
   tags: string[];
   link?: string;
   github?: string;
+  /** mdx 正文，供作品详情面板展开阅读 */
+  content?: string;
 };
 
 /** 铁架下压着的手稿，就是原来的杂记 */
