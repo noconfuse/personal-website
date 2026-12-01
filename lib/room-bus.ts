@@ -12,6 +12,8 @@ export type PcAppId =
   | 'codex' | 'robot' | 'mines' | 'music' | 'web';
 
 export type PcCommand =
+  /** 开机：屏幕亮起来，但不把桌面糊到用户脸上 */
+  | { type: 'pc.power_on' }
   | { type: 'pc.open'; app: PcAppId }
   | { type: 'pc.close'; app: PcAppId }
   | { type: 'pc.music'; action: 'play' | 'pause' | 'toggle' | 'next' | 'prev' | 'select'; track?: number }
@@ -21,8 +23,8 @@ export type PcCommand =
   | { type: 'pc.shutdown' }
   /** 在电脑的终端里跑一条命令，和用户手敲等价 */
   | { type: 'pc.terminal'; command: string }
-  /** 写一个程序并直接运行：index.html 走预览窗口，robot.js 走机器人脚本运行时 */
-  | { type: 'pc.write'; file: 'index.html' | 'robot.js'; code: string; run?: boolean }
+  /** 写一个源码文件：能跑的当场跑，跑不了的保存好等用户自己处理 */
+  | { type: 'pc.write'; file: string; code: string; run?: boolean }
   /** 在桌面右下角弹一句提示 */
   | { type: 'pc.note'; text: string };
 

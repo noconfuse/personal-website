@@ -14,7 +14,11 @@ export default function AiChatWidget({ locale = 'zh' }: { locale?: Locale }) {
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
+      if (event.key !== 'Escape') return;
+      // 房间里的桌面/物品面板会自己处理 Esc：只关最上层，别把聊天一起带走。
+      // 桌面现在是常驻挂载的，只有真正露出来的那一份才算「有面板」。
+      if (document.querySelector('.win-os:not(.win-os-hidden), .room-dim')) return;
+      setOpen(false);
     };
     // 房间里的陪护机通过这个事件唤起对话
     const openChat = (event: Event) => {

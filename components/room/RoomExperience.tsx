@@ -135,6 +135,8 @@ export default function RoomExperience({
   const litLevelRef = useRef(0);
   const wasBlackoutRef = useRef(false);
   const openRef = useRef<HotspotId | null>(null);
+  /** 桌上那台电脑开着还是关了：关窗口不等于关机 */
+  const computerOnRef = useRef(true);
   const phaseRef = useRef<Phase>('inside');
   const pointerRef = useRef(new THREE.Vector2(0, 0));
   const dragRef = useRef({ active: false, moved: 0, x: 0, y: 0 });
@@ -213,22 +215,34 @@ export default function RoomExperience({
     robotLineTimer.current = window.setTimeout(() => setRobotLine(null), 5200);
   }, [speak]);
 
+  /** 电脑开机 / 关机：屏幕、上下文、账本三处一起改，不能只关窗口 */
+  const applyComputerPower = useCallback((on: boolean) => {
+    computerOnRef.current = on;
+    roomRef.current?.setComputerOn(on);
+    setWorldState({ computerOn: on });
+  }, []);
+
   /**
    * P-9 的音乐指令：直接驱动房间级播放器，不用把电脑桌面拉起来。
    * 说「关掉音乐」就只是关掉音乐，屏幕不该跳出来。
    */
   const applyMusicCommand = useCallback((command: Extract<PcCommand, { type: 'pc.music' }>) => {
     const music = getMusicState();
+    // 音乐是那台电脑上的软件：机器关着就先开机，别让它凭空出声
+    if (!computerOnRef.current) applyComputerPower(true);
     if (command.action === 'pause') {
       pauseMusic();
       return;
     }
     if (command.action === 'next') {
       nextMusic();
+      // 换歌是「放下一首」，不是「只挪一下进度」：本来没在放就接着放
+      if (!getMusicState().playing) playMusic();
       return;
     }
     if (command.action === 'prev') {
       prevMusic();
+      if (!getMusicState().playing) playMusic();
       return;
     }
     if (!music.tracks.length) {
@@ -252,7 +266,7 @@ export default function RoomExperience({
     }
     drainComputer(0.3);
     playMusic();
-  }, [showRobotNotice, copy.labels.musicEmpty]);
+  }, [showRobotNotice, copy.labels.musicEmpty, applyComputerPower]);
 
   /** 中控指令统一入口：终端、AI 对话、未来自动化都从这里耗电并受限 */
   const applyRoomCommand = useCallback((command: RoomCommand) => {
@@ -288,7 +302,8 @@ export default function RoomExperience({
       }
       // 关电脑是关整台机器，不是关某个窗口
       if (command.type === 'pc.shutdown') {
-        if (!openRef.current) {
+        // 桌面没打开过也得能关机：屏幕本来就亮着，那台机器就是开着的
+        if (!computerOnRef.current) {
           showRobotNotice(copy.labels.computerAlreadyOff);
           return;
         }
@@ -296,11 +311,25 @@ export default function RoomExperience({
         setOpen(null);
         audioRef.current?.close();
         clearPcQueue();
+        // 音乐是跑在那台机器上的软件：机器关了，歌必须停
+        pauseMusic();
+        // 屏幕要真的黑下去，否则机器人说关了、场景里还亮着
+        applyComputerPower(false);
         recordRoomEvent('control', 'pc.shutdown', { zh: '电脑关机了。', en: 'The computer was shut down.' });
         return;
       }
       if (command.type === 'pc.note') {
         showRobotNotice(command.text);
+        return;
+      }
+      // 开机就是开机：屏幕亮起来，不打开桌面，也不打断用户在看的东西
+      if (command.type === 'pc.power_on') {
+        if (computerOnRef.current) {
+          showRobotNotice(copy.labels.computerAlreadyOn);
+          return;
+        }
+        applyComputerPower(true);
+        recordRoomEvent('control', 'pc.power', { zh: '电脑开机了。', en: 'The computer was switched on.' });
         return;
       }
       // 关掉播放器就是「别放了」：不管桌面开没开，歌都先停掉
@@ -311,21 +340,20 @@ export default function RoomExperience({
         return;
       }
 
-      // 剩下的都要看见屏幕：开应用、跑终端、写程序
-      const needsScreen = command.type === 'pc.open' || command.type === 'pc.write' || command.type === 'pc.terminal';
-      if (needsScreen && !openRef.current) {
-        openRef.current = 'computer';
-        setOpen('computer');
+      // 机器人操作电脑立刻生效，但不抢画面：桌面一直挂着，只是平时把画面藏起来，
+      // 所以开应用、跑终端、写程序当场就执行，用户点开电脑时直接看到结果。
+      if (command.type === 'pc.open' || command.type === 'pc.write' || command.type === 'pc.terminal') {
+        if (!computerOnRef.current) applyComputerPower(true);
+        emitPcCommand(command);
+        if (command.type === 'pc.write') {
+          recordRoomEvent('control', 'pc.write', { zh: '电脑上写了一段程序。', en: 'A program was written on the computer.' });
+        } else if (command.type === 'pc.terminal') {
+          recordRoomEvent('control', 'pc.terminal', { zh: '终端里记下了一条命令。', en: 'A command was entered in the terminal.' });
+        }
+        return;
       }
-      // 电脑本来就没开，关窗口这类指令没有意义，别为它把桌面拉起来
-      if (!openRef.current) return;
 
       emitPcCommand(command);
-      if (command.type === 'pc.write') {
-        recordRoomEvent('control', 'pc.write', { zh: '电脑上写了一段程序并运行。', en: 'A program was written and run on the computer.' });
-      } else if (command.type === 'pc.terminal') {
-        recordRoomEvent('control', 'pc.terminal', { zh: '终端里执行了一条命令。', en: 'A command ran in the terminal.' });
-      }
       return;
     }
 
@@ -403,7 +431,7 @@ export default function RoomExperience({
         recordRoomEvent('control', 'breaker.signal', { zh: '配电箱的小灯亮了一下。', en: 'The breaker lamp flickered.' });
         break;
     }
-  }, [speak, showRobotNotice, applyMusicCommand, panels.robot.noPower, panels.robot.offline, copy.hud.lowPower, copy.labels.computerDead, copy.labels.noBluetooth, copy.labels.volume, copy.labels.computerAlreadyOff]);
+  }, [speak, showRobotNotice, applyMusicCommand, applyComputerPower, panels.robot.noPower, panels.robot.offline, copy.hud.lowPower, copy.labels.computerDead, copy.labels.noBluetooth, copy.labels.volume, copy.labels.computerAlreadyOff]);
 
   // 音效引擎：只在浏览器里造，卸载时收干净
   useEffect(() => {
@@ -446,6 +474,8 @@ export default function RoomExperience({
     }
     closePanel();
     recordRoomEvent('interact', 'robot.chat', { zh: '玩家来找 P-9 说话。', en: 'The player came to talk to P-9.' });
+
+    // 聊天框固定在右下角：机器人旁边太挡视线，用户反馈还是右下角顺手
     window.dispatchEvent(new CustomEvent('luma:chat-open', { detail: { persona: 'robot' } }));
   }, [closePanel, showRobotNotice, panels.robot.noPower, panels.robot.offline]);
 
@@ -722,7 +752,12 @@ export default function RoomExperience({
     const initialBlackout = current.power <= POWER_CRITICAL;
     room.control.room.light(initialBlackout ? 0 : current.lightLevel);
     room.setBlackout(initialBlackout);
+    room.setComputerOn(computerOnRef.current);
     room.setRobotPowered(robotOnRef.current);
+    // 屏幕的亮灭是准的，账本跟着屏幕走：否则 P-9 会照着旧读数说电脑还开着
+    if (current.world.computerOn !== computerOnRef.current) {
+      setWorldState({ computerOn: computerOnRef.current });
+    }
 
     let renderer: THREE.WebGLRenderer;
     try {
@@ -901,6 +936,8 @@ export default function RoomExperience({
       if (id) {
         openRef.current = id;
         setOpen(id);
+        // 亲手点开屏幕 = 开机
+        if (id === 'computer' && !computerOnRef.current) applyComputerPower(true);
       }
     };
 
@@ -926,7 +963,7 @@ export default function RoomExperience({
       canvas.removeEventListener('pointercancel', onCancel);
       window.removeEventListener('keydown', onKey);
     };
-  }, [mounted, inside, closePanel, toggleRobot]);
+  }, [mounted, inside, closePanel, toggleRobot, applyComputerPower]);
 
   if (!mounted) return null;
 
@@ -1259,9 +1296,11 @@ export default function RoomExperience({
               <i aria-hidden="true" />
               <span>{hover === 'computer' && roomState.power <= POWER_CRITICAL
                 ? copy.labels.computerDead
-                : hover === 'robot' && (!roomState.robotOn || roomState.power <= POWER_CRITICAL)
-                  ? copy.labels.robotDead
-                  : copy.labels[hover]}</span>
+                : hover === 'computer' && !roomState.world.computerOn
+                  ? copy.labels.computerOff
+                  : hover === 'robot' && (!roomState.robotOn || roomState.power <= POWER_CRITICAL)
+                    ? copy.labels.robotDead
+                    : copy.labels[hover]}</span>
               <em>{copy.hover}</em>
             </div>
           )}
@@ -1298,22 +1337,22 @@ export default function RoomExperience({
         </>
       )}
 
-      {open === 'computer' ? (
-        <RoomDesktop
-          locale={locale}
-          brand={brand}
-          email={email}
-          works={works}
-          posts={posts}
-          profile={profile}
-          roomState={roomState}
-          muted={muted}
-          onClose={closePanel}
-          onRunRobot={runRobotScript}
-        />
-      ) : open ? (
+      {/* 桌面一直挂着，只是平时把画面藏起来：P-9 的操作立刻真的执行，用户点开就能看到结果 */}
+      <RoomDesktop
+        hidden={open !== 'computer'}
+        locale={locale}
+        brand={brand}
+        email={email}
+        works={works}
+        posts={posts}
+        profile={profile}
+        roomState={roomState}
+        muted={muted}
+        onClose={closePanel}
+        onRunRobot={runRobotScript}
+      />
+      {open && open !== 'computer' ? (
         <div className="room-dim" onClick={closePanel}>
-          <button className="room-focus-close" type="button" onClick={closePanel} aria-label={locale === 'en' ? 'Close' : '关闭'}>×</button>
           {PAPER_IDS.indexOf(open) >= 0 ? (
             <div className="room-focus-paper-wrap" onClick={(event) => event.stopPropagation()}>
               <button className="room-panel-close" type="button" onClick={closePanel} aria-label={locale === 'en' ? 'Close' : '关闭'}>×</button>

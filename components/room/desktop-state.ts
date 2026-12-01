@@ -13,7 +13,8 @@ export type DesktopState = {
   /** 每个窗口被拖成多大 */
   sizes: Record<string, { w: number; h: number }>;
   terminal: { cwd: string; unlocked: boolean; history: string[]; lines: OutputLine[] };
-  editor: { mode: 'html' | 'robot'; html: string; robot: string };
+  /** mode 是编辑器文件 id；files 存白名单里的其他源码文件 */
+  editor: { mode: string; html: string; robot: string; files: Record<string, string> };
   music: { trackIndex: number };
   explorerFolder: string;
   browserTab: string;
@@ -25,7 +26,7 @@ export function emptyDesktop(): DesktopState {
     positions: {},
     sizes: {},
     terminal: { cwd: '/home/luma', unlocked: false, history: [], lines: [] },
-    editor: { mode: 'html', html: '', robot: '' },
+    editor: { mode: 'html', html: '', robot: '', files: {} },
     music: { trackIndex: 0 },
     explorerFolder: 'home',
     browserTab: 'archive',
@@ -70,6 +71,16 @@ function readSizes(input: unknown): Record<string, { w: number; h: number }> {
   return out;
 }
 
+/** 额外源码文件：只收字符串，坏数据不要带进编辑器 */
+function readFiles(input: unknown): Record<string, string> {
+  if (!input || typeof input !== 'object') return {};
+  const out: Record<string, string> = {};
+  for (const [id, value] of Object.entries(input as Record<string, unknown>)) {
+    if (typeof value === 'string') out[id] = value;
+  }
+  return out;
+}
+
 function normalize(input: unknown): DesktopState | null {
   if (!input || typeof input !== 'object') return null;
   const data = input as Record<string, unknown>;
@@ -93,9 +104,10 @@ function normalize(input: unknown): DesktopState | null {
       lines,
     },
     editor: {
-      mode: editor.mode === 'robot' ? 'robot' : 'html',
+      mode: typeof editor.mode === 'string' && editor.mode ? editor.mode : 'html',
       html: asString(editor.html, ''),
       robot: asString(editor.robot, ''),
+      files: readFiles(editor.files),
     },
     music: { trackIndex: Math.max(0, Math.floor(Number(music.trackIndex) || 0)) },
     explorerFolder: asString(data.explorerFolder, 'home'),

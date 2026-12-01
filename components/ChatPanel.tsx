@@ -28,7 +28,7 @@ export default function ChatPanel({
   const noPower = persona === 'robot' && !canOperateRobot();
   const switchedOff = persona === 'robot' && !roomState.robotOn;
   const robotDown = noPower || switchedOff;
-  const { messages, streaming, send, stop, reset } = useChat(greeting, {
+  const { messages, streaming, error, send, stop, reset, clearError } = useChat(greeting, {
     persona,
     locale,
     // 边出字边说：每凑够一句就排进语音队列，不等整段回答结束
@@ -72,14 +72,19 @@ export default function ChatPanel({
             ? (locale === 'zh' ? 'P-9 · 关机' : 'P-9 · OFF')
             : streaming ? t.thinking : t.online}</span>
         <div className="chat-toolbar-actions">
-          {persona !== 'robot' && (
-            <button className="chat-reset mono" onClick={() => { stopSpeech(); reset(); }} type="button">{t.reset}</button>
-          )}
+          <button className="chat-reset mono" onClick={() => { stopSpeech(); reset(); }} type="button">{t.reset}</button>
           {persona === 'robot' && onClose && (
             <button className="chat-close mono" type="button" onClick={onClose} aria-label={locale === 'en' ? 'Close' : '关闭'}>×</button>
           )}
         </div>
       </div>
+
+      {error && (
+        <div className="chat-error mono" role="alert">
+          <span>{error}</span>
+          <button type="button" onClick={clearError} aria-label={locale === 'en' ? 'Dismiss' : '知道了'}>×</button>
+        </div>
+      )}
 
       <div className="chat-scroll" ref={scrollRef}>
         {messages.map((message, index) => (

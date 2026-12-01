@@ -1,6 +1,8 @@
 import { NextRequest } from 'next/server';
-import { executeTool, getRobotSystemPrompt, getSystemPrompt, roomToolDefinitions, toolDefinitions, type ChatMessage, type RoomContext, type ToolDefinition } from '@/lib/ai';
+import { executeTool, getSystemPrompt, roomToolDefinitions, toolDefinitions, type ChatMessage, type ToolDefinition } from '@/lib/ai';
+import { getRobotSystemPrompt, type RoomContext } from '@/lib/robot-prompts';
 import { MESSAGE_TOKEN_BUDGET, RECENT_TOKEN_BUDGET, SUMMARY_TOKEN_BUDGET, estimateTokens, keepRecentByTokens, truncateByTokens } from '@/lib/token-budget';
+import { MAX_PROGRAM_CODE_CHARS, normalizeProgramFile } from '@/lib/program-files';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -11,33 +13,98 @@ const MODEL = 'deepseek-chat';
 const MAX_TOOL_ROUNDS = 3;
 /** 上游单次请求的上限：超时就当失败，别让整个请求悬着 */
 const UPSTREAM_TIMEOUT_MS = 45_000;
-
-/** 限流：IP 维度，每分钟 6 次、每天 60 次 */
-const rateBuckets = new Map<string, { minute: number; minuteCount: number; day: number; dayCount: number }>();
+/** 三次尝试共享的总预算，留 10 秒给 Next 收尾，别撞 maxDuration */
+const UPSTREAM_DEADLINE_MS = 50_000;
+const UPSTREAM_ATTEMPTS = 3;
+/** 复杂网页/程序的代码会很长，1200 会把工具参数截断，导致文件根本没写进去 */
+const UPSTREAM_MAX_TOKENS = 8192;
+/** 限流：IP 维度，每分钟 6 次 / 每天 60 次；token 另按滚动 1 小时、24 小时预算算 */
+type TokenCharge = { at: number; tokens: number };
+type RateBucket = {
+  minute: number; minuteCount: number;
+  day: number; dayCount: number;
+  charges: TokenCharge[];
+};
+const rateBuckets = new Map<string, RateBucket>();
+/** 同一 IP 同时只允许一个在途请求，防止连点导致重复执行工具 */
+const inFlightIps = new Set<string>();
 const MINUTE_LIMIT = 6;
 const DAY_LIMIT = 60;
-const DAY_MS = 24 * 60 * 60 * 1000;
+function positiveEnv(name: string, fallback: number): number {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
+}
+/** 可以用环境变量调宽；默认够日常聊天，挡得住连续烧 token */
+const HOUR_TOKEN_LIMIT = positiveEnv('P9_HOUR_TOKEN_LIMIT', 20_000);
+const DAY_TOKEN_LIMIT = positiveEnv('P9_DAY_TOKEN_LIMIT', 200_000);
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
 
-function rateLimited(ip: string): boolean {
+/** charges 按时间追加，顺手丢掉超过 24 小时的旧账 */
+function sumCharges(bucket: RateBucket, now: number): { hour: number; day: number } {
+  const hourStart = now - HOUR_MS;
+  const dayStart = now - DAY_MS;
+  let firstLive = 0;
+  let hour = 0;
+  let day = 0;
+  for (let i = 0; i < bucket.charges.length; i += 1) {
+    const charge = bucket.charges[i];
+    if (charge.at < dayStart) { firstLive = i + 1; continue; }
+    day += charge.tokens;
+    if (charge.at >= hourStart) hour += charge.tokens;
+  }
+  if (firstLive > 0) bucket.charges.splice(0, firstLive);
+  return { hour, day };
+}
+
+function getBucket(ip: string): RateBucket {
   const now = Date.now();
   const minute = Math.floor(now / 60_000);
   const day = Math.floor(now / DAY_MS);
-  const bucket = rateBuckets.get(ip);
-
-  if (!bucket || bucket.minute !== minute || bucket.day !== day) {
-    const carryDayCount = bucket?.day === day ? bucket.dayCount : 0;
-    rateBuckets.set(ip, { minute, minuteCount: 1, day, dayCount: carryDayCount + 1 });
-    if (rateBuckets.size > 1000) {
-      rateBuckets.forEach((value, key) => {
-        if (value.minute < minute - 2 && value.day < day) rateBuckets.delete(key);
-      });
-    }
-    return rateBuckets.get(ip)!.dayCount > DAY_LIMIT;
+  let bucket = rateBuckets.get(ip);
+  if (!bucket) {
+    bucket = { minute, minuteCount: 0, day, dayCount: 0, charges: [] };
+    rateBuckets.set(ip, bucket);
   }
+  if (bucket.minute !== minute) { bucket.minute = minute; bucket.minuteCount = 0; }
+  if (bucket.day !== day) { bucket.day = day; bucket.dayCount = 0; }
+  sumCharges(bucket, now);
+  if (rateBuckets.size > 1000) {
+    rateBuckets.forEach((value, key) => {
+      if (value.minute < minute - 2 && value.day < day && value.charges.length === 0) rateBuckets.delete(key);
+    });
+  }
+  return bucket;
+}
 
+function rateLimitReason(ip: string): 'minute' | 'day' | null {
+  const bucket = getBucket(ip);
   bucket.minuteCount += 1;
   bucket.dayCount += 1;
-  return bucket.minuteCount > MINUTE_LIMIT || bucket.dayCount > DAY_LIMIT;
+  if (bucket.dayCount > DAY_LIMIT) return 'day';
+  if (bucket.minuteCount > MINUTE_LIMIT) return 'minute';
+  return null;
+}
+
+/** extraTokens 用于请求发出前的预估：大上下文别等烧完了才拦 */
+function tokenBudgetExceeded(ip: string, extraTokens = 0): boolean {
+  const usage = sumCharges(getBucket(ip), Date.now());
+  return usage.hour + extraTokens >= HOUR_TOKEN_LIMIT || usage.day + extraTokens >= DAY_TOKEN_LIMIT;
+}
+
+function chargeTokens(ip: string, tokens: number): void {
+  if (!Number.isFinite(tokens) || tokens <= 0) return;
+  getBucket(ip).charges.push({ at: Date.now(), tokens: Math.ceil(tokens) });
+}
+
+function acquireSlot(ip: string): boolean {
+  if (inFlightIps.has(ip)) return false;
+  inFlightIps.add(ip);
+  return true;
+}
+
+function releaseSlot(ip: string): void {
+  inFlightIps.delete(ip);
 }
 
 function sameOrigin(request: NextRequest): boolean {
@@ -146,40 +213,193 @@ function sanitizeRoomContext(input: unknown): RoomContext | undefined {
 }
 
 function deepseekBody(messages: ChatMessage[], stream: boolean, tools: ToolDefinition[] = toolDefinitions) {
-  return JSON.stringify({ model: MODEL, messages, stream, temperature: 0.85, max_tokens: 1200, ...(tools.length ? { tools } : {}) });
+  return JSON.stringify({
+    model: MODEL, messages, stream, temperature: 0.85, max_tokens: UPSTREAM_MAX_TOKENS,
+    ...(stream ? { stream_options: { include_usage: true } } : {}),
+    ...(tools.length ? { tools } : {}),
+  });
 }
 
-async function upstreamChat(messages: ChatMessage[], stream: boolean, tools: ToolDefinition[] = toolDefinitions) {
+async function upstreamChat(messages: ChatMessage[], stream: boolean, tools: ToolDefinition[] = toolDefinitions, timeoutMs = UPSTREAM_TIMEOUT_MS) {
   return fetch(DEEPSEEK_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.DEEPSEEK_API_KEY}` },
     body: deepseekBody(messages, stream, tools),
     // 上游偶尔会挂住不返回；不给上限的话整个请求会被平台掐掉，前端只看到「请求失败」
-    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+    signal: AbortSignal.timeout(timeoutMs),
   });
 }
 
 /**
- * 上游偶尔抖一下（连接被重置、5xx）。重试一次就能救回大部分，
- * 重试还不行才把错误抛给前端。
+ * 上游抖一下（连接重置、网关 502）很常见。以前只重试一次，
+ * 用户那两次 502 都是 17 秒左右回来，正好卡在只重试一次的窗口里。
+ * 这里给三次机会，并把每次失败写进服务端日志，方便下次直接看到原因。
  */
 async function upstreamChatRetry(messages: ChatMessage[], stream: boolean, tools: ToolDefinition[] = toolDefinitions) {
+  const deadline = Date.now() + UPSTREAM_DEADLINE_MS;
   let lastError: unknown = null;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  for (let attempt = 1; attempt <= UPSTREAM_ATTEMPTS; attempt += 1) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
     try {
-      const response = await upstreamChat(messages, stream, tools);
+      const response = await upstreamChat(messages, stream, tools, Math.min(UPSTREAM_TIMEOUT_MS, remaining));
       if (response.ok || response.status < 500) return response;
-      lastError = new Error(`upstream ${response.status}`);
       // 5xx 才重试；4xx 是我们自己的问题，重试没意义
+      const detail = await response.text().catch(() => '');
+      lastError = new Error(`upstream ${response.status}`);
+      console.error(`[api/me] upstream ${response.status} on attempt ${attempt}/${UPSTREAM_ATTEMPTS}:`, detail.slice(0, 300));
       await response.body?.cancel().catch(() => undefined);
     } catch (error) {
       lastError = error;
+      console.error(`[api/me] upstream request failed on attempt ${attempt}/${UPSTREAM_ATTEMPTS}:`, error);
     }
+    if (attempt < UPSTREAM_ATTEMPTS) await new Promise((resolve) => setTimeout(resolve, 350 * attempt));
   }
   throw lastError instanceof Error ? lastError : new Error('upstream failed');
 }
 
-/** 把模型工具调用翻译成前端房间指令，随回答流一起下发 */
+/**
+ * 模型有没有「嘴上说做了」的迹象。
+ * 流式下不能撤回已经发出的字，所以只在命令型提问时先缓冲首轮文字，
+ * 判断它到底有没有真的调用工具，再决定放行还是打回重做。
+ */
+function claimsDone(text: string, locale: 'zh' | 'en'): boolean {
+  if (!text) return false;
+  return locale === 'zh'
+    ? /(已经|好了|放上|换上|换了|换好|换掉|开始放|正在放|关掉了|关了|关上|关机|开了|开机|调到|调好|写好|跑了|执行了)/.test(text)
+    : /\b(done|switched|changed|playing|paused|turned (it )?(off|on)|shut|opened|adjusted|ran|executed|written)\b/i.test(text);
+}
+
+function looksLikeCommand(text: string, locale: 'zh' | 'en'): boolean {
+  if (!text) return false;
+  if (locale === 'zh') {
+    if (/[?？]|吗|什么|多少|几首|哪|怎么|为什么|是不是/.test(text)) return false;
+    return /(放|播|换|关|开|调|写|跑|执行|停|声音)/.test(text);
+  }
+  if (/[?]|\b(what|which|how|why|is it|does it)\b/i.test(text)) return false;
+  return /\b(play|put on|switch|change|next|prev|stop|turn|shut|open|adjust|write|run|execute|volume|music)\b/i.test(text);
+}
+
+type StreamedTurn =
+  | { ok: true; content: string; toolCalls: NonNullable<ChatMessage['tool_calls']>; usage: { prompt: number; completion: number } }
+  | { ok: false; status: number; detail: string };
+
+/**
+ * 直接流式请求上游：模型吐一个字就转发一个字，不再等整段回答拼完。
+ * 工具调用是分片的（id / 函数名 / 参数片段），这里顺便把它们拼回完整调用。
+ */
+async function upstreamChatStream(
+  messages: ChatMessage[],
+  tools: ToolDefinition[],
+  onText: (text: string) => void,
+): Promise<StreamedTurn> {
+  const response = await upstreamChatRetry(messages, true, tools);
+  if (!response.ok) {
+    const detail = await response.text().catch(() => '');
+    return { ok: false, status: response.status, detail };
+  }
+  const reader = response.body?.getReader();
+  if (!reader) return { ok: false, status: 0, detail: 'upstream returned no body' };
+
+  const decoder = new TextDecoder();
+  const calls: NonNullable<ChatMessage['tool_calls']> = [];
+  let buffer = '';
+  let content = '';
+  let usage = { prompt: 0, completion: 0 };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop() ?? '';
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('data:')) continue;
+      const payload = trimmed.slice(5).trim();
+      if (!payload || payload === '[DONE]') continue;
+      let json: Record<string, unknown>;
+      try {
+        json = JSON.parse(payload) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      const usageData = json.usage as { prompt_tokens?: number; completion_tokens?: number } | undefined;
+      if (usageData) {
+        usage = {
+          prompt: Number(usageData.prompt_tokens) || 0,
+          completion: Number(usageData.completion_tokens) || 0,
+        };
+      }
+      const choices = json.choices as Array<{ delta?: Record<string, unknown> }> | undefined;
+      const delta = choices?.[0]?.delta;
+      if (!delta) continue;
+      if (typeof delta.content === 'string' && delta.content) {
+        content += delta.content;
+        onText(delta.content);
+      }
+      const parts = delta.tool_calls as Array<Record<string, unknown>> | undefined;
+      if (!Array.isArray(parts)) continue;
+      for (const part of parts) {
+        const index = Math.max(0, Math.floor(Number(part.index) || 0));
+        if (!calls[index]) {
+          calls[index] = {
+            id: `call_${index}`,
+            type: 'function',
+            function: { name: '', arguments: '' },
+          };
+        }
+        const call = calls[index];
+        if (typeof part.id === 'string' && part.id) call.id = part.id;
+        const fn = part.function as { name?: string; arguments?: string } | undefined;
+        if (typeof fn?.name === 'string') call.function.name += fn.name;
+        if (typeof fn?.arguments === 'string') call.function.arguments += fn.arguments;
+      }
+    }
+  }
+  return { ok: true, content, toolCalls: calls.filter((call) => Boolean(call.function.name)), usage };
+}
+
+/**
+ * 电脑指令能不能真的执行：屋里没电、蓝牙断了、电芯见底时前端会拒绝，
+ * 这时候工具结果必须说「失败」，否则 P-9 会照着假结果回「已经关好了」。
+ * 返回 null 表示可以执行。
+ */
+function pcBlockedReason(name: string, argsJson: string, room: RoomContext | undefined, locale: 'zh' | 'en'): string | null {
+  if (!name.startsWith('pc_')) return null;
+  const zh = locale === 'zh';
+  // 超长代码必须在 executeTool 之前拦下来，否则工具会先回「写好了」，模型接着撒谎
+  if (name === 'pc_write_program') {
+    let code = '';
+    try {
+      code = String((JSON.parse(argsJson || '{}') as { code?: unknown }).code ?? '');
+    } catch {
+      // 参数不是 JSON 时交给 executeTool 报错
+    }
+    if (code.length > MAX_PROGRAM_CODE_CHARS) {
+      return zh
+        ? `失败：这次代码有 ${code.length} 个字符，超过单次 ${MAX_PROGRAM_CODE_CHARS} 字符上限，什么都没写。分成几次：先写主体，再往同一个文件里补上剩下的。`
+        : `Failed: ${code.length} characters exceeds the ${MAX_PROGRAM_CODE_CHARS}-character limit per call; nothing was written. Split it: write the main part first, then append the rest to the same file.`;
+    }
+  }
+  if (!room) return null;
+  const power = typeof room.power === 'number' ? room.power : null;
+  if (power !== null && power <= 5) {
+    return zh ? '失败：屋里没电，那台电脑打不开，指令没有执行。' : 'Failed: no room power; the computer will not boot. Nothing happened.';
+  }
+  if (room.pc?.link === false) {
+    return zh ? '失败：蓝牙链路断了，你够不到那台电脑，指令没有执行。' : 'Failed: the Bluetooth link is down; the computer is unreachable. Nothing happened.';
+  }
+  const battery = typeof room.pc?.battery === 'number' ? room.pc.battery : null;
+  if (battery !== null && battery <= 5) {
+    return zh ? '失败：那台电脑自己的电芯见底了，开不了机，指令没有执行。' : 'Failed: the computer\'s own cell is flat; it will not boot. Nothing happened.';
+  }
+  if (name === 'pc_shutdown' && room.world?.computerOn === false) {
+    return zh ? '那台电脑本来就是关着的，屏幕是黑的。' : 'The computer was already off; its screen is dark.';
+  }
+  return null;
+}
+
 function roomCommandFor(name: string, argsJson: string): Record<string, unknown> | null {
   let args: Record<string, unknown>;
   try {
@@ -214,8 +434,14 @@ function roomCommandFor(name: string, argsJson: string): Record<string, unknown>
       };
     }
 
+    case 'pc_power_on':
+      return { type: 'pc.power_on' };
     case 'pc_open_app': {
       const app = str('app');
+      // 模型有时把「开电脑」写成 app=computer/desktop：那只是开机，别打开桌面
+      if (['computer', 'desktop', 'pc', 'on', 'power', 'system'].includes(app.toLowerCase())) {
+        return { type: 'pc.power_on' };
+      }
       return app ? { type: 'pc.open', app } : null;
     }
     case 'pc_close_app': {
@@ -242,8 +468,9 @@ function roomCommandFor(name: string, argsJson: string): Record<string, unknown>
     }
     case 'pc_write_program': {
       const code = typeof args.code === 'string' ? args.code : '';
-      if (!code.trim()) return null;
-      const file = args.file === 'robot.js' ? 'robot.js' : 'index.html';
+      if (!code.trim() || code.length > MAX_PROGRAM_CODE_CHARS) return null;
+      // 模型爱造「程序.py」「main.js」这类路径，收敛到电脑里真能打开的文件名
+      const file = normalizeProgramFile(args.file) ?? 'main.py';
       return { type: 'pc.write', file, code, run: args.run !== false };
     }
     default: return null;
@@ -259,11 +486,6 @@ export async function POST(request: NextRequest) {
     return Response.json({ error: '来源不被允许' }, { status: 403 });
   }
 
-  const ip = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'anonymous';
-  if (rateLimited(ip)) {
-    return Response.json({ error: '今天聊得够多啦，让我歇会儿——明天再来找我。' }, { status: 429 });
-  }
-
   let body: { messages?: unknown; summary?: unknown; locale?: unknown; persona?: unknown; room?: unknown };
   try {
     body = await request.json();
@@ -271,17 +493,33 @@ export async function POST(request: NextRequest) {
     return Response.json({ error: '请求格式错误' }, { status: 400 });
   }
 
+  const locale: 'zh' | 'en' = body.locale === 'en' ? 'en' : 'zh';
+  const ip = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'anonymous';
+  const limitReason = rateLimitReason(ip);
+  if (limitReason) {
+    const error = locale === 'zh'
+      ? (limitReason === 'minute' ? '说太快啦，缓一分钟再聊。' : '今天聊得够多啦，让我歇会儿——明天再来找我。')
+      : (limitReason === 'minute' ? 'Slow down a bit — try again in a minute.' : 'That is enough for today. Come back tomorrow.');
+    return Response.json({ error }, { status: 429 });
+  }
+  if (inFlightIps.has(ip)) {
+    return Response.json({
+      error: locale === 'zh' ? '上一条还没答完，等我说完再问。' : 'Still answering the last one. Please wait.',
+    }, { status: 409 });
+  }
+
   const history = sanitizeMessages(body.messages);
   if (history.length === 0 || history[history.length - 1].role !== 'user') {
-    return Response.json({ error: '缺少有效的对话内容' }, { status: 400 });
+    return Response.json({ error: locale === 'zh' ? '缺少有效的对话内容' : 'No valid message to answer.' }, { status: 400 });
   }
 
   const totalTokens = history.reduce((sum, msg) => sum + estimateTokens(msg.content), 0);
   if (totalTokens > RECENT_TOKEN_BUDGET * 2) {
-    return Response.json({ error: '这次对话太长了，开个新对话继续聊吧。' }, { status: 413 });
+    return Response.json({
+      error: locale === 'zh' ? '这次对话太长了，开个新对话继续聊吧。' : 'This conversation is too long. Please start a new one.',
+    }, { status: 413 });
   }
 
-  const locale = body.locale === 'en' ? 'en' : 'zh';
   const persona = body.persona === 'robot' ? 'robot' : 'owner';
   const roomContext = persona === 'robot' ? sanitizeRoomContext(body.room) : undefined;
   const systemPrompt = persona === 'robot' ? getRobotSystemPrompt(locale, roomContext) : getSystemPrompt(locale);
@@ -292,75 +530,150 @@ export async function POST(request: NextRequest) {
     ...history,
   ];
 
+  // 先把这次请求自带的输入 token 算进预检，避免超大上下文一口气吃完日预算
+  const promptTokens = estimateTokens(systemPrompt) + estimateTokens(compactSummary) + totalTokens;
+  if (tokenBudgetExceeded(ip, promptTokens)) {
+    return Response.json({
+      error: locale === 'zh' ? '今天的额度用完了，明天再来找我吧。' : 'Today’s token budget is used up. Come back tomorrow.',
+    }, { status: 429 });
+  }
+  acquireSlot(ip);
+
   const tools = persona === 'robot' ? roomToolDefinitions : toolDefinitions;
   const roomCommands: Record<string, unknown>[] = [];
+  const encoder = new TextEncoder();
+  const lastUser = [...history].reverse().find((message) => message.role === 'user')?.content ?? '';
+  const commandIntent = persona === 'robot' && looksLikeCommand(lastUser, locale);
 
-  try {
-    // 第一轮：非流式，判断是否需要工具调用
-    let round = 0;
-    // eslint-disable-next-line no-constant-condition
-    while (true) {
-      const response = await upstreamChatRetry(messages, false, tools);
-      if (!response.ok) {
-        const detail = await response.text().catch(() => '');
-        console.error('DeepSeek error:', response.status, detail.slice(0, 300));
-        return Response.json({ error: '我这个「我」暂时断线了，稍后再试试。' }, { status: 502 });
-      }
-      const completion = await response.json();
-      const choice = completion.choices?.[0]?.message;
-      const toolCalls = choice?.tool_calls as ChatMessage['tool_calls'] | undefined;
+  // 流结束、抛错、客户端中途断开，都要把同一 IP 的槽位还回去
+  let slotReleased = false;
+  let closed = false;
+  const releaseSlotOnce = () => {
+    if (slotReleased) return;
+    slotReleased = true;
+    releaseSlot(ip);
+  };
 
-      if (!toolCalls?.length || round >= MAX_TOOL_ROUNDS) {
-        // 不需要工具：把模型答案直接推给流式阶段重放，保证前端拿到统一的流式体验
-        if (choice?.content) {
-          const replay = await upstreamChatRetry(messages, true, tools);
-          if (replay.ok && replay.body) {
-            // P-9 的工具调用先转成房间指令，混在 SSE 里前端收到后立刻执行
-            const encoder = new TextEncoder();
-            const upstream = replay.body;
-            const merged = new ReadableStream<Uint8Array>({
-              async start(controller) {
-                for (const command of roomCommands) {
-                  controller.enqueue(encoder.encode(`data: ${JSON.stringify({ __roomCommand: command })}\n\n`));
-                }
-                const reader = upstream.getReader();
-                try {
-                  while (true) {
-                    const chunk = await reader.read();
-                    if (chunk.done) break;
-                    controller.enqueue(chunk.value);
-                  }
-                } finally {
-                  reader.releaseLock();
-                  controller.close();
-                }
-              },
-              cancel(reason) {
-                void upstream.cancel(reason).catch(() => undefined);
-              },
+  // 头已经发出去以后不能再改 HTTP 状态码，所以下面用 SSE 里的 __error 报失败。
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const send = (payload: Record<string, unknown>) => {
+        if (!closed) controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+      };
+      const sendText = (text: string) => send({ choices: [{ index: 0, delta: { content: text }, finish_reason: null }] });
+
+      try {
+        let round = 0;
+        let nudged = false;
+        // eslint-disable-next-line no-constant-condition
+        while (true) {
+          // 上一轮可能刚把额度用完，别再开一轮烧钱
+          if (tokenBudgetExceeded(ip)) {
+            send({
+              __error: locale === 'zh'
+                ? '这一小时的额度用完了，稍后再找我，明天会重新算。'
+                : 'The hourly token budget is used up. Try again later; it resets tomorrow.',
             });
-            return new Response(merged, {
-              headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive' },
-            });
+            break;
           }
-        }
-        return Response.json({ error: '我这个「我」暂时走神了，再问一次？' }, { status: 502 });
-      }
+          let roundEmitted = false;
+          let buffered = '';
+          // 命令型提问的首轮先憋着：模型若只说「写好了」却不调工具，就还不能让它说出去
+          const bufferFirst = commandIntent && round === 0 && !nudged;
+          const turn = await upstreamChatStream(messages, tools, (text) => {
+            if (bufferFirst) buffered += text;
+            else {
+              roundEmitted = true;
+              sendText(text);
+            }
+          });
+          if (!turn.ok) {
+            console.error('DeepSeek error:', turn.status, turn.detail.slice(0, 300));
+            send({ __error: locale === 'zh' ? '我这个「我」暂时断线了，稍后再试试。' : 'Connection lost. Please try again.' });
+            break;
+          }
+          // 上游给了真实用量就按真实用量记账；没给至少把输出文字算上，别白嫖
+          chargeTokens(ip, turn.usage.prompt + turn.usage.completion || estimateTokens(turn.content));
 
-      // 需要工具：执行并把结果拼回对话，进入下一轮
-      round += 1;
-      messages.push({ role: 'assistant', content: choice?.content ?? '', tool_calls: toolCalls });
-      for (const call of toolCalls) {
-        const result = executeTool(call.function.name, call.function.arguments, locale);
-        messages.push({ role: 'tool', content: result, tool_call_id: call.id });
-        if (persona === 'robot') {
-          const command = roomCommandFor(call.function.name, call.function.arguments);
-          if (command) roomCommands.push(command);
+          if (turn.toolCalls.length && round < MAX_TOOL_ROUNDS) {
+            // 工具真的调用了，之前缓冲的开场白可以放出来
+            if (buffered) { sendText(buffered); roundEmitted = true; }
+            round += 1;
+            messages.push({ role: 'assistant', content: turn.content, tool_calls: turn.toolCalls });
+            let brokenPcCall = false;
+            for (const call of turn.toolCalls) {
+              const blocked = persona === 'robot'
+                ? pcBlockedReason(call.function.name, call.function.arguments, roomContext, locale)
+                : null;
+              const result = blocked ?? executeTool(call.function.name, call.function.arguments, locale);
+              messages.push({ role: 'tool', content: result, tool_call_id: call.id });
+              // 执行不了的指令就别再推给前端，免得场景里再弹一次同样的提示
+              if (persona === 'robot' && !blocked) {
+                const command = roomCommandFor(call.function.name, call.function.arguments);
+                if (command) {
+                  roomCommands.push(command);
+                  send({ __roomCommand: command });
+                } else if (call.function.name.startsWith('pc_')) {
+                  // 参数被截断或格式不对：这一条指令根本没执行，不能让模型接着说「写好了」
+                  brokenPcCall = true;
+                  console.error('[api/me] invalid pc command arguments:', call.function.name, call.function.arguments.slice(0, 200));
+                }
+              }
+            }
+            if (brokenPcCall && round < MAX_TOOL_ROUNDS) {
+              messages.push({
+                role: 'system',
+                content: locale === 'zh'
+                  ? '上一条电脑指令的参数不完整，什么都没发生。把内容写短一点，或者分成几次工具调用，再真正执行一遍。'
+                  : 'The last computer command had incomplete arguments, so nothing happened. Make it shorter or split it into several tool calls, then actually execute it.',
+              });
+            }
+            continue;
+          }
+
+          // 说了「写好了/关了」却没调工具：把这次回答吞掉，打回重做一次
+          if (bufferFirst && !turn.toolCalls.length && !nudged && claimsDone(turn.content, locale)) {
+            nudged = true;
+            round += 1;
+            messages.push({ role: 'assistant', content: turn.content });
+            messages.push({
+              role: 'system',
+              content: locale === 'zh'
+                ? '你刚才说已经做了什么，但一个工具都没调用，所以什么都没发生。现在立刻调用对应的工具真正去做，然后再说一句结果。'
+                : 'You said something was done, but you called no tool, so nothing happened. Call the right tool now, then report the result.',
+            });
+            continue;
+          }
+
+          if (buffered) { sendText(buffered); roundEmitted = true; }
+
+          // 工具已经动手但模型没说话，给一句最短的交代，别留空气泡
+          if (!roundEmitted && roomCommands.length) {
+            sendText(locale === 'zh' ? '好了。' : 'Done.');
+          } else if (!roundEmitted && !roomCommands.length) {
+            send({ __error: locale === 'zh' ? '我这个「我」暂时走神了，再问一次？' : 'It said nothing. Please try again.' });
+          }
+          break;
         }
+      } catch (error) {
+        console.error('Chat proxy failed:', error);
+        send({ __error: locale === 'zh' ? '网络异常，稍后再试。' : 'Network error. Please try again.' });
+      } finally {
+        if (!closed) {
+          controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+          controller.close();
+          closed = true;
+        }
+        releaseSlotOnce();
       }
-    }
-  } catch (error) {
-    console.error('Chat proxy failed:', error);
-    return Response.json({ error: '网络异常，稍后再试。' }, { status: 502 });
-  }
+    },
+    cancel() {
+      closed = true;
+      releaseSlotOnce();
+    },
+  });
+
+  return new Response(stream, {
+    headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive' },
+  });
 }

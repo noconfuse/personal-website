@@ -88,6 +88,8 @@ export type RoomScene = {
   setRobotPowered: (powered: boolean) => void;
   /** 断电：顶灯灭、屏幕灭；环境光保留 */
   setBlackout: (active: boolean) => void;
+  /** 那台电脑自己开着还是关了：关机后屏幕必须真的黑下去，不能只关窗口 */
+  setComputerOn: (on: boolean) => void;
   /** 电脑这个 group：房间里的音乐声源就挂在它身上 */
   musicAnchor: THREE.Object3D;
   /** 给电脑终端用的受控场景接口 */
@@ -166,6 +168,8 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   let robotActive = false;
   let robotPowered = false;
   let blackout = false;
+  // 桌上的旧机器：默认是开着的（屏幕亮着），关机后要真的黑下去
+  let computerOn = true;
   let lidAngle = 0;
   // 终端控制用的状态；每帧向这些目标值缓动，避免瞬移
   let robotTargetX = -1.95;
@@ -1437,10 +1441,11 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
     const bulbGlow = Math.max(lamp * 0.6, 0.04);
     bulbMat.color.setRGB(bulbGlow, (0.72 + level * 0.14) * bulbGlow, (0.44 + level * 0.2) * bulbGlow);
 
-    // 断电时屏幕直接灭掉，只留环境光勾出轮廓
-    monitorLight.intensity = blackout ? 0 : 5.1 + Math.sin(elapsed * 1.7) * 0.45;
-    screen.material.color.setHex(blackout ? 0x000000 : 0xffffff);
-    screenGlow.visible = !blackout;
+    // 断电或者关机时屏幕都直接灭掉，只留环境光勾出轮廓
+    const screenLit = computerOn && !blackout;
+    monitorLight.intensity = screenLit ? 5.1 + Math.sin(elapsed * 1.7) * 0.45 : 0;
+    screen.material.color.setHex(screenLit ? 0xffffff : 0x000000);
+    screenGlow.visible = screenLit;
     screenGlow.scale.setScalar(1 + Math.sin(elapsed * 1.7) * 0.012);
 
     // 配电箱：分享信号回来时亮一下，然后慢慢暗下去
@@ -1611,6 +1616,10 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
     blackout = active;
   }
 
+  function setComputerOn(on: boolean) {
+    computerOn = on;
+  }
+
   const control: RoomControl = {
     robot: {
       moveTo(x, z) {
@@ -1706,5 +1715,5 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
     });
   }
 
-  return { scene, hotspots, update, setHover, setBoxOpen, setRobotActive, setRobotPowered, setBlackout, musicAnchor: computer, control, dispose };
+  return { scene, hotspots, update, setHover, setBoxOpen, setRobotActive, setRobotPowered, setBlackout, setComputerOn, musicAnchor: computer, control, dispose };
 }

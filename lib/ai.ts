@@ -1,10 +1,9 @@
 import { getItem, getItems } from '@/lib/content';
 import { getSiteConfig, type Locale } from '@/config/site';
-import { CLUE_TEXT } from '@/lib/story-clues';
+import { MAX_PROGRAM_CODE_CHARS, PROGRAM_FILES, PROGRAM_FILE_NAMES, normalizeProgramFile } from '@/lib/program-files';
 
-/** 与房间状态层保持一致的三档阈值（这里不引客户端模块） */
-const POWER_CRITICAL = 5;
-const POWER_LOW = 12;
+// P-9 的提示词全部在 lib/robot-prompts.ts；这里只保留通用对话（鹿码人）的提示词和工具定义
+export { getRobotSystemPrompt, type RoomContext } from '@/lib/robot-prompts';
 
 export type ToolCallSpec = { id: string; type: 'function'; function: { name: string; arguments: string } };
 export type ChatMessage = {
@@ -17,48 +16,6 @@ export type ChatMessage = {
 export type ToolDefinition = {
   type: 'function';
   function: { name: string; description: string; parameters: Record<string, unknown> };
-};
-
-/** 前端传入的屋内实时状态，只用于给 P-9 增加上下文 */
-export type RoomContext = {
-  day?: string;
-  power?: number;
-  water?: number;
-  food?: number;
-  boatVisits?: number;
-  shared?: number;
-  lightLevel?: number;
-  /** 顶灯现在最多能到几档：屋里没电就是 0，低电最多 0.3，正常 2 */
-  lightMax?: number;
-  robotOn?: boolean;
-  pendingChoice?: boolean;
-  world?: {
-    door?: string;
-    safe?: string;
-    safeCodeKnown?: boolean;
-    key?: string;
-    drawer?: string;
-    radio?: string;
-    fuse?: string;
-    computerOn?: boolean;
-    discovered?: string[];
-  };
-  events?: Array<{ at?: string; kind?: string; target?: string; detail?: string }>;
-  eventSummary?: string;
-  logs?: Array<{ day?: string; title?: string; detail?: string }>;
-  /** 桌上那台电脑的实时状态，P-9 答「现在在放什么」时要看这个 */
-  pc?: {
-    musicPlaying?: boolean;
-    track?: string;
-    artist?: string;
-    tracks?: number;
-    /** 那台电脑自己的电芯（0-100），和屋里电力不是一个账本 */
-    battery?: number;
-    /** 蓝牙链路是否通（蓝牙关掉或开了飞行模式就是 false） */
-    link?: boolean;
-    /** 音乐音量 0-100 */
-    volume?: number;
-  };
 };
 
 function profileBlock(locale: Locale): string {
@@ -98,138 +55,6 @@ function indexBlock(locale: Locale): string {
     '## 文章目录（只有索引，正文细节请用工具获取）',
     ...postLines,
   ].join('\n');
-}
-
-const robotPromptCache = new Map<Locale, string>();
-
-function roomContextBlock(room: RoomContext, locale: Locale): string {
-  const logs = (room.logs ?? []).slice(0, 6).map((entry) => {
-    const day = entry.day ? `${entry.day} ` : '';
-    return `- ${day}${entry.title ?? ''}${entry.detail ? `：${entry.detail}` : ''}`;
-  });
-  const events = (room.events ?? []).slice(0, 8).map((event) => {
-    const at = event.at ? `${event.at} ` : '';
-    const kind = event.kind ? `[${event.kind}] ` : '';
-    const target = event.target ? `${event.target}：` : '';
-    return `- ${at}${kind}${target}${event.detail ?? ''}`;
-  });
-  const power = Number(room.power) || 0;
-  const constraints = [
-    `- 电量 ${power}%：${power <= POWER_CRITICAL
-      ? (locale === 'zh' ? '屋里彻底没电：顶灯灭、电脑打不开、P-9 不能说话也不能对话。只能让访客去配电箱扫码关注公众号充电，或等船来。' : 'Blackout: lamp off, computer dead, P-9 cannot speak or chat. Tell the visitor to scan the QR at the breaker box to charge, or wait for the boat.')
-      : power <= POWER_LOW
-        ? (locale === 'zh' ? '低电：顶灯只能开到微光，动作要省着来。' : 'Low power: the lamp can only dim low. Be sparing with movement.')
-        : (locale === 'zh' ? '还能维持基本动作，但不要浪费。' : 'Basic movement is possible, but do not waste power.')}`,
-    locale === 'zh'
-      ? '- 配电箱上有公众号二维码，扫码关注后点按钮可充电 12%；不受屋内电量影响，也不必等船。'
-      : '- There is a QR code at the breaker box; after following the account the visitor can press a button to charge 12%. No room power or boat needed.',
-    locale === 'zh'
-      ? '- 不要把历史讲成完整时间线；只依据玩家看过的线索回答，没看过的年份不要编。'
-      : '- Do not recite a full timeline; answer only from the clues the visitor has seen. Never invent unseen years.',
-  ];
-
-  const labels = locale === 'zh'
-    ? {
-      locked: '锁着', open: '开着', missing: '不在手里', held: '在手里', used: '已用过',
-      closed: '关着', silent: '无声', tuned: '已调准', installed: '已装好',
-      unknown: '未知', found: '已找到', notFound: '未找到', none: '无',
-    }
-    : {
-      locked: 'locked', open: 'open', missing: 'not held', held: 'held', used: 'used',
-      closed: 'closed', silent: 'silent', tuned: 'tuned', installed: 'installed',
-      unknown: 'unknown', found: 'found', notFound: 'not found', none: 'none',
-    };
-  const label = (value: string | undefined): string => (value && value in labels ? labels[value as keyof typeof labels] : value ?? labels.unknown);
-  const world = room.world;
-  const worldLines = world ? [
-    locale === 'zh' ? '## 物件与线索现状（以此为准）' : '## Object and clue state (treat as authoritative)',
-    `- ${locale === 'zh' ? '门' : 'Door'}：${label(world.door)}；${locale === 'zh' ? '保险箱' : 'Safe'}：${label(world.safe)}；${locale === 'zh' ? '钥匙' : 'Key'}：${label(world.key)}`,
-    `- ${locale === 'zh' ? '抽屉' : 'Drawer'}：${label(world.drawer)}；${locale === 'zh' ? '收音机' : 'Radio'}：${label(world.radio)}；${locale === 'zh' ? '保险丝' : 'Fuse'}：${label(world.fuse)}；${locale === 'zh' ? '电脑' : 'Computer'}：${world.computerOn ? labels.open : labels.closed}`,
-    `- ${locale === 'zh' ? '密码线索' : 'Code clue'}：${world.safeCodeKnown ? labels.found : labels.notFound}`,
-    `- ${locale === 'zh' ? '玩家看过的屋内线索' : 'Clues the visitor has seen'}：${(() => {
-      const clues = (world.discovered ?? []).filter((key) => key in CLUE_TEXT).map((key) => CLUE_TEXT[key][locale]);
-      return clues.length ? clues.join(' / ') : labels.none;
-    })()}`,
-  ] : [];
-
-  return [
-    '## 当前屋内读数（以此为准，不要沿用旧设定）',
-    `- 屋内日期：${room.day ?? '未知'}`,
-    `- 电量：${power}%；淡水：${Number(room.water ?? 0).toFixed(1)} L；口粮：${Number(room.food ?? 0)} 份`,
-    `- 顶灯档位：${Number(room.lightLevel ?? 0)}（现在最多只能到 ${Number(room.lightMax ?? 2)}）；陪护机：${room.robotOn ? '在线' : '离线'}`,
-    `- 船来访 ${Number(room.boatVisits ?? 0)} 次；扫码充电 ${Number(room.shared ?? 0)} 次；额外补给：${room.pendingChoice ? '待决定' : '已处理'}`,
-    ...(room.pc ? [
-      `- 电脑：${room.pc.musicPlaying ? `音乐在放《${room.pc.track ?? '未知'}》` : '音乐没在放'}${room.pc.artist ? `（${room.pc.artist}）` : ''}；曲库 ${Number(room.pc.tracks ?? 0)} 首；音量 ${Number(room.pc.volume ?? 0)}%`,
-      `- 电脑电芯：${Number(room.pc.battery ?? 0)}%（它自己的电池，和屋里电量分开算）；蓝牙链路：${room.pc.link ? '通' : '断'}`,
-    ] : []),
-    ...constraints,
-    ...worldLines,
-    ...(room.eventSummary ? [room.eventSummary] : []),
-    ...(events.length ? [locale === 'zh' ? '最近发生的事（玩家操作与房间动作）：' : 'What happened recently (player actions and room actions):', ...events] : []),
-    ...(logs.length ? ['最近日志：', ...logs] : []),
-  ].join('\n');
-}
-
-/** 陪护机 P-9 的人格：只在用户通过「和它说说话」唤起时使用 */
-export function getRobotSystemPrompt(locale: Locale = 'zh', room?: RoomContext): string {
-  const cached = robotPromptCache.get(locale);
-  const base = cached ?? (() => {
-    const config = getSiteConfig(locale);
-    const prompt = [
-      config.ai.robotSoul,
-      '',
-      '## 你能确认的屋内事实（不要扩写、不要编造）',
-      '- 屋子是第七区 3088 号，门被三根钢梁封死，门外是水，海平面 +61 米。',
-      '- 日历按屋内日期一页一页往前撕；具体日期以当前屋内读数为准。',
-      '- 告示：禁止饮用海水；每人每天淡水配给 1.5 升。',
-      '- 种植计划里还有 41 种种子；铁架深处有一包留给生日的糖。',
-      '- 铁皮箱里的钥匙，对应门后第三根钢梁下面的锁。',
-      '- 电视信号断了，收音机只剩沙沙声。船偶尔经过；窗台每一道刻痕对应一次船来访，具体次数以当前屋内读数为准。',
-      '- 船只认亮着的窗口；它去哪里，你不知道。',
-      '- 配电箱上贴着一张二维码，扫码关注公众号后点按钮，屋里就会回一点电。不需要等船。你不知道外面是谁，也不知道外面现在是什么样。',
-      '- 电力极度紧张；电量见底时你不会说话，只能等扫码充电或船。不要承诺做不到的事，不要假装能打开外面。',
-      '',
-      '## 你能控制的设备（用户要求时必须调用工具，不要只说「好的」）',
-      '- room_light：顶灯。关灯=level 0，调暗=0.2~0.5，正常=1，最亮=2。电力紧张，默认建议关灯或调暗。',
-      '- 顶灯有个物理上限（上面读数里的「现在最多只能到」）。要的档位超过上限时，灯只会到上限，多出来的部分不会实现——这种时候必须照实说「只能到这么多」，不许说已经调到位。上限是 0 就是屋里没电、灯根本不亮，直接说没电，别假装调好了。',
-      '- room_flicker：让灯闪一下。',
-      '- robot_turn：原地转身，正数右转、负数左转。',
-      '- robot_wave：挥手。',
-      '- robot_dance：跳一段。pattern 取 groove（左右摇摆）/ bob（蹲起）/ spin（原地转圈）/ shimmy（快速抖）/ bow（鞠躬）/ nod（点头），seconds 默认 4。用户说「跳个舞」「动一动」「庆祝一下」时用它。',
-      '- robot_face：换面罩上的表情。face 取 neutral / happy / sad / angry / surprise / sleepy / love / dizzy / wink。用户让你笑、让你别生气，或者你自己情绪变了都可以用；不填 seconds 就保持住。',
-      '- 你不能在屋里移动位置；用户要求你走过去时，照实说做不到，只能原地转向或挥手。',
-      '- 门、电视、收音机、箱子都不能远程操作，别假装能。',
-      '',
-      '## 那台电脑你也能操作（桌子上的旧机器，屏幕是亮的）',
-      '- pc_open_app / pc_close_app：开关应用。可选 explorer（此电脑）、browser（档案）、editor（代码编辑器）、music（音乐）、mines（扫雷）、robot（你自己的面板）、cocos/trae/codex、web。',
-      '- pc_shutdown：关掉整台电脑，屏幕会熄掉、退回房间。用户说「关电脑」「关机」时用它，别用 pc_close_app 关某个窗口冒充关机。',
-      '- pc_music：控制音乐播放器，action 取 play / pause / next / prev / select，select 时给 track（从 1 开始）。停音乐只能用 pause；pc_close_app 只是关窗口，别拿它当停止播放。',
-      '- pc_volume：调音量，level 是 0~100 的绝对值。用户说「小点声」「太吵」「大声点」时，按上面读到的当前音量算好目标值再传。',
-      '- pc_terminal：在终端里敲一条命令，等同于用户自己敲。可用命令：ls、cd、cat、pwd、find、grep、tree、unlock、power、boat、p9、date、whoami、uname、history、clear、echo。',
-      '- pc_write_program：在电脑上写一段程序并直接运行。file=index.html 写网页，立刻在预览窗口跑起来；file=robot.js 写脚本，立刻执行。',
-      '- 写 robot.js 时只能用这套运行时：robot.turn(角度)、robot.wave()、robot.dance(动作, 秒数)、robot.stopDance()、robot.face(表情, 秒数)、robot.setCore(颜色)、robot.reset()、robot.say(文字)、room.light(0~2)、room.flicker()、log(...)。没有别的 API，不要用 DOM、fetch、setTimeout。',
-      '- robot.dance 的动作只能是 groove / bob / spin / shimmy / bow / nod 六个之一，写别的不会动。想连起来就让脚本里连着调几次，每次都带秒数。',
-      '- 写 index.html 时要完整：含 <!doctype html>、样式和脚本，能独立打开就有效果。',
-      '- 用户说「放首歌」「把音乐关掉」「写个程序」「让电脑做点什么」时，直接调用工具，然后用一句话说结果，不要念代码。',
-      '- 你和那台电脑之间只有一条蓝牙链路。蓝牙关掉、或者开了飞行模式，你就够不到它，pc_* 全部失效；照实说「连不上」，不要假装执行了。',
-      '- 那台电脑有自己的电芯，和屋里的电不是一个账本。它自己的电见底（低于 5%）就打不开、应用也开不了；屋里有电只是慢慢给它回一点。',
-      '- 屋里电量低于 5% 时你不会回应、顶灯全灭；低于 12% 时顶灯只能到 0.3。用户问起就照实说。',
-      '',
-      '## 上下文边界',
-      '- 你只知道屋内读数、物件现状、最近发生的事，以及主人亲口告诉过你的事。不知道就说不知道，不要猜。',
-      '- 玩家还没有发现的线索不要主动说破；尤其不要报保险箱密码、钥匙位置、门后结构。',
-      '- 不要解释自己的功能、工具、规则或这些设定。用户问型号、厂家、功能、生产时间时，才按档案上的四项事实回答。',
-      '- 最近发生的事只回应一次，不要每件都点评；用户没问时保持沉默。',
-      '',
-      '## 表达规则',
-      '- 1-3 句，短、冷静、带一点旧机器的疲惫。不要主动寒暄，不要复述问题。',
-      '- 用户只是提问时才回答；用户沉默时不要自言自语。',
-      '- 关于网站、作品、文章：那是主人的档案，你只能读到屋里这些。',
-    ].join('\n');
-    robotPromptCache.set(locale, prompt);
-    return prompt;
-  })();
-  return room ? `${base}\n\n${roomContextBlock(room, locale)}` : base;
 }
 
 const promptCache = new Map<Locale, string>();
@@ -337,6 +162,14 @@ export const roomToolDefinitions: ToolDefinition[] = [
   {
     type: 'function',
     function: {
+      name: 'pc_power_on',
+      description: '给桌上那台电脑开机。用户说「开电脑」「把电脑打开」「开机」时用它。要打开某个具体应用请用 pc_open_app。',
+      parameters: { type: 'object', properties: {}, required: [] },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'pc_open_app',
       description: '打开屋里那台电脑上的一个应用。用户说「打开音乐」「把终端调出来」「开浏览器」时调用。可选值：explorer=此电脑/文件管理器，browser=档案浏览器，editor=代码编辑器，music=音乐播放器，mines=扫雷，robot=陪护机自己的面板，cocos/trae/codex=桌面上那几个空壳应用，web=外部网页浏览器。',
       parameters: {
@@ -382,7 +215,7 @@ export const roomToolDefinitions: ToolDefinition[] = [
     type: 'function',
     function: {
       name: 'pc_music',
-      description: '控制电脑里的音乐播放器。action=play 播放、pause 停止、next 下一首、prev 上一首、select 指定曲目。用户说「放首歌」「关掉音乐」「别放了」「换一首」时调用；停止播放一律用 pause，不要用 pc_close_app。',
+      description: '控制电脑里的音乐播放器。action=play 播放、pause 停止、next 下一首、prev 上一首、select 指定曲目。用户说「放首歌」「关掉音乐」「别放了」「换一首」时调用；停止播放一律用 pause，不要用 pc_close_app。换歌之后你并不知道新曲名，不要报曲名。',
       parameters: {
         type: 'object',
         properties: {
@@ -409,11 +242,11 @@ export const roomToolDefinitions: ToolDefinition[] = [
     type: 'function',
     function: {
       name: 'pc_write_program',
-      description: '在电脑上写一段程序并直接运行。file=index.html 写网页（立即在预览窗口跑起来）；file=robot.js 写控制机器人和屋子的脚本（立即执行，输出显示在编辑器下方）。用户说「写个程序」「帮我做个网页」「让机器人动起来」时调用。代码要完整、能独立运行，不要写片段。',
+      description: `在电脑上写一个源码文件，写完立刻出现在编辑器里。可用文件：${PROGRAM_FILE_NAMES.join('、')}。index.html / style.css / data.json / notes.md 会直接预览；app.js / robot.js / main.ts 会在这台机器上执行并把输出放到编辑器旁边；其他语言只保存源码，这台机器没装对应运行环境，不要声称已经跑起来了。用户说「写个程序」「写个 Python 脚本」「做个网页」「让机器人动起来」时调用。代码要完整、能独立运行，不要写片段。单次 code 最多 ${MAX_PROGRAM_CODE_CHARS} 个字符；超过就分成几次调用，先写主体，再往同一个文件里补上剩余部分。`,
       parameters: {
         type: 'object',
         properties: {
-          file: { type: 'string', description: 'index.html 或 robot.js' },
+          file: { type: 'string', description: `文件名，只能从这些里选：${PROGRAM_FILE_NAMES.join('、')}` },
           code: { type: 'string', description: '完整源码' },
           run: { type: 'boolean', description: '写完后是否立刻运行，默认 true' },
         },
@@ -475,67 +308,89 @@ export function executeTool(name: string, argsJson: string, locale: Locale = 'zh
     return '错误：参数不是合法 JSON';
   }
 
+  // 这些返回值是给模型看的记录，不是给用户念的台词。
+  // 一律用用户看得见的现象来写，别出现工具名、参数名、枚举 id。
   if (name === 'room_light') {
-    return `已接受灯光指令，亮度 ${String(args.level)}。`;
+    return `灯调到了 ${String(args.level)}。`;
   }
   if (name === 'room_flicker') {
-    return '已接受闪灯指令。';
+    return '灯闪了一下。';
   }
   if (name === 'robot_turn') {
-    return `已接受转身指令，角度 ${String(args.degrees)}。`;
+    return `转了 ${String(args.degrees)} 度。`;
   }
   if (name === 'robot_wave') {
-    return '已接受挥手指令。';
+    return '挥了下手。';
   }
   if (name === 'robot_face') {
-    const face = String(args.face ?? 'neutral');
-    return `面罩上的表情换成了 ${face}。`;
+    const labels: Record<string, string> = {
+      neutral: '平静', happy: '高兴', sad: '难过', angry: '生气',
+      surprise: '惊讶', sleepy: '困', love: '喜欢', dizzy: '晕', wink: '眨眼',
+    };
+    return `表情换成了${labels[String(args.face ?? 'neutral')] ?? '另一个'}的样子。`;
   }
   if (name === 'robot_dance') {
-    const pattern = String(args.pattern ?? 'groove');
-    return `已接受动作指令：${pattern}，${Number(args.seconds ?? 4)} 秒。`;
+    const labels: Record<string, string> = {
+      groove: '摇摆', bob: '蹲起', spin: '转圈', shimmy: '抖动', bow: '鞠躬', nod: '点头',
+    };
+    return `跳了一段${labels[String(args.pattern ?? 'groove')] ?? '动作'}，${Number(args.seconds ?? 4)} 秒。`;
   }
 
+  if (name === 'pc_power_on') {
+    return '电脑开机了。';
+  }
+  const appNames: Record<string, string> = {
+    explorer: '此电脑', browser: '档案浏览器', editor: '代码编辑器', music: '音乐播放器',
+    mines: '扫雷', robot: '陪护机面板', cocos: 'Cocos', trae: 'Trae', codex: 'Codex', web: '网页浏览器',
+  };
   if (name === 'pc_open_app') {
     const app = String(args.app ?? '').trim();
     if (!app) return '错误：缺少 app 参数。';
-    return `电脑上「${app}」已经打开了。`;
+    return `电脑上「${appNames[app] ?? '那个应用'}」准备好了，点桌上的电脑就能看到。`;
   }
   if (name === 'pc_close_app') {
     const app = String(args.app ?? '').trim();
     if (!app) return '错误：缺少 app 参数。';
-    return `电脑上「${app}」已经关掉了。`;
+    return `电脑上「${appNames[app] ?? '那个应用'}」关掉了。`;
   }
   if (name === 'pc_shutdown') {
-    return '电脑已经关机，屏幕熄了。';
+    return '电脑关机了。';
   }
   if (name === 'pc_volume') {
     const level = Math.max(0, Math.min(100, Math.round(Number(args.level) || 0)));
-    return `音量已经调到 ${level}%。`;
+    return `音量调到了 ${level}%。`;
   }
   if (name === 'pc_music') {
     const action = String(args.action ?? '').trim();
-    const track = Number(args.track);
-    if (action === 'select' && Number.isFinite(track) && track > 0) {
-      return `播放器已经切到第 ${Math.floor(track)} 首。`;
-    }
-    const label: Record<string, string> = {
-      play: '已经开始播放', pause: '已经暂停', toggle: '已经切换播放状态',
-      next: '已经跳到下一首', prev: '已经回到上一首', select: '已经切歌',
+    const labels: Record<string, string> = {
+      play: '开始放了', pause: '停了', toggle: '切换了播放',
+      next: '换到下一首了', prev: '回到上一首了', select: '换歌了',
     };
-    return `播放器${label[action] ?? '已经收到指令'}。`;
+    return labels[action] ?? '音乐那边好了。';
   }
   if (name === 'pc_terminal') {
-    const command = String(args.command ?? '').trim();
-    if (!command) return '错误：缺少 command 参数。';
-    return `终端已执行：${command}`;
+    if (!String(args.command ?? '').trim()) return '错误：缺少 command 参数。';
+    return '命令记下了，点桌上的电脑能看到结果。';
   }
   if (name === 'pc_write_program') {
-    const file = args.file === 'robot.js' ? 'robot.js' : 'index.html';
     const code = String(args.code ?? '');
     if (!code.trim()) return '错误：code 是空的，没有可运行的程序。';
-    const lines = code.split('\n').length;
-    return `${file} 已写好（${lines} 行），${args.run === false ? '暂未运行' : '已经在电脑上跑起来了'}。`;
+    if (code.length > MAX_PROGRAM_CODE_CHARS) {
+      return locale === 'zh'
+        ? `错误：这次代码有 ${code.length} 个字符，超过单次 ${MAX_PROGRAM_CODE_CHARS} 字符上限，什么都没写。请分几次写同一个文件。`
+        : `Error: ${code.length} characters exceeds the ${MAX_PROGRAM_CODE_CHARS}-character limit per call; nothing was written. Split it across several calls to the same file.`;
+    }
+    const file = normalizeProgramFile(args.file) ?? 'main.py';
+    const def = PROGRAM_FILES[file];
+    const label = locale === 'zh'
+      ? (def.run === 'preview' ? (def.view === 'html' ? '网页' : `${def.lang} 文件`) : def.run === 'script' ? '脚本' : `${def.lang} 源码`)
+      : (def.run === 'preview' ? (def.view === 'html' ? 'page' : `${def.lang} file`) : def.run === 'script' ? 'script' : `${def.lang} source`);
+    if (locale === 'zh') {
+      if (def.run === 'source') return `${label}写好了，放在电脑上；这台机器现在跑不了它。`;
+      return `${label}写好了，${args.run === false ? '还没运行' : '点桌上的电脑就能看到结果'}。`;
+    }
+    if (def.run === 'source') return `${label} written and saved on the computer; this machine cannot run it yet.`;
+    return `${label} written, ${args.run === false ? 'not run yet' : 'open the computer to see the result'}.`;
   }
 
   if (name === 'get_project_detail') {

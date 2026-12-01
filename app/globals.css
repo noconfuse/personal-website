@@ -30,6 +30,10 @@ button{font:inherit;color:inherit}
 .chat-reset{background:transparent;border:1px solid #4b4a45;border-radius:100px;padding:7px 13px;color:#9d9b94;cursor:pointer;transition:.2s;font:500 11px/1.4 var(--mono);letter-spacing:.08em;text-transform:uppercase}
 .chat-reset:hover{color:var(--paper);border-color:var(--acid)}
 .chat-scroll{flex:1;overflow-y:auto;padding:24px 18px;display:flex;flex-direction:column;gap:20px}
+/* 请求失败只提示一下，不写进对话：不然下次会把错误当成 P-9 的话接着聊 */
+.chat-error{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:9px 14px;border-bottom:1px solid var(--line);background:rgba(255,138,92,.12);color:#8a3a20;font:400 11px/1.5 var(--mono)}
+.chat-error button{border:0;background:transparent;color:inherit;cursor:pointer;font-size:16px;line-height:1;padding:0 2px}
+.room-chat .chat-error{border-bottom-color:rgba(255,138,92,.3);color:#ffb08c}
 .chat-msg{display:flex;flex-direction:column;gap:7px;max-width:82%}
 .chat-msg.user{align-self:flex-end;align-items:flex-end}
 .chat-msg.assistant{align-self:flex-start;align-items:flex-start}
@@ -120,6 +124,7 @@ html[data-room='on'] body{overflow:hidden;height:100%}
 html[data-room='on'] .chat-overlay{z-index:205}
 /* P-9 操作电脑时，对话窗要压在桌面（230）之上，看得见它在动 */
 html[data-room='on'] .chat-fab-wrap{z-index:260}
+/* P-9 的对话也用右下角这个固定位置：贴着机器人太挡视线 */
 .room-root{position:fixed;inset:0;z-index:200;overflow:hidden;background:#04060a;color:#cfe3e8;font-family:var(--mono);overscroll-behavior:none;touch-action:none;-webkit-user-select:none;user-select:none;cursor:grab}
 .room-root.dragging{cursor:grabbing}
 .room-canvas{position:absolute;inset:0;display:block;width:100%;height:100%}
@@ -337,7 +342,13 @@ html[data-room='on'] .chat-fab-wrap{z-index:260}
 .room-confirm-card p{margin:0;font:400 14px/1.7 var(--serif);letter-spacing:0;text-transform:none;color:#a8c0c8}
 
 /* ===== 房间里的全屏 Windows 11 桌面 ===== */
-.win-os{position:fixed;inset:0;z-index:230;overflow:hidden;background:#0b1a2b;color:#f3f6f8;font-family:"Segoe UI Variable","Segoe UI",system-ui,-apple-system,var(--sans);-webkit-user-select:none;user-select:none}
+/* 屏幕点亮：由暗到亮、略微放大，别一上来就硬切一整屏 */
+@keyframes win-boot{0%{opacity:0;transform:scale(.985)}55%{opacity:1}100%{opacity:1;transform:scale(1)}}
+.win-os{position:fixed;inset:0;z-index:230;overflow:hidden;background:#0b1a2b;color:#f3f6f8;font-family:"Segoe UI Variable","Segoe UI",system-ui,-apple-system,var(--sans);-webkit-user-select:none;user-select:none;animation:win-boot .34s cubic-bezier(.16,1,.3,1) both}
+@media (prefers-reduced-motion:reduce){.win-os{animation:none}}
+/* 桌面在后台一直挂着执行指令，只是不把画面铺给用户；显示时重新播一次点亮动画 */
+.win-os.win-os-hidden{display:none}
+.win-os:not(.win-os-hidden){animation:win-boot .34s cubic-bezier(.16,1,.3,1) both}
 .win-wallpaper{position:absolute;inset:0;background:radial-gradient(ellipse 48% 62% at 68% 42%,rgba(82,180,225,.58),transparent 62%),radial-gradient(ellipse 42% 52% at 58% 55%,rgba(34,91,168,.72),transparent 70%),linear-gradient(135deg,#06182c 0%,#0a2f52 42%,#0b1c31 100%)}
 .win-wallpaper:after{content:'';position:absolute;inset:0;background:radial-gradient(circle at 50% 48%,transparent 32%,rgba(0,0,0,.42) 100%)}
 .win-wallpaper span{position:absolute;right:8vw;top:20vh;font:700 clamp(120px,20vw,300px)/1 var(--mono);letter-spacing:.16em;color:rgba(215,238,255,.08)}
@@ -517,14 +528,15 @@ html[data-room='on'] .chat-fab-wrap{z-index:260}
 .vscode-sidebar{display:flex;flex-direction:column;background:#1f1f1f;border-right:1px solid #2b2b2b;overflow:hidden}
 .vscode-side-title{padding:10px 14px 6px;color:#9d9d9d;font:600 10px/1 "Segoe UI",system-ui,sans-serif;letter-spacing:.08em}
 .vscode-tree-root{padding:4px 14px;color:#d4d4d4;font:600 11px/1.6 "Segoe UI",system-ui,sans-serif}
+.vscode-tree{flex:1;min-height:0;overflow-y:auto}
 .vscode-tree button{display:flex;align-items:center;gap:8px;width:100%;padding:5px 14px 5px 24px;border:0;background:transparent;color:#c8c8c8;font:400 11px/1.5 "Segoe UI",system-ui,sans-serif;cursor:pointer;text-align:left}
 .vscode-tree button:hover,.vscode-tree button.on{background:#2a2d2e;color:#fff}
 .vscode-tree button:disabled{color:#6d6d6d;cursor:default}
 .vscode-tree i{font-style:normal;color:#dcb67a;font-size:10px}
 .vscode-outline{padding:4px 14px;color:#858585;font:400 10px/1.6 "Segoe UI",system-ui,sans-serif}
 .vscode-main{display:flex;flex-direction:column;min-width:0;min-height:0;background:#1e1e1e}
-.vscode-tabs{display:flex;align-items:stretch;height:34px;background:#252526;border-bottom:1px solid #2b2b2b}
-.vscode-tabs>button{display:flex;align-items:center;gap:7px;height:34px;padding:0 12px;border:0;border-right:1px solid #2b2b2b;background:#2d2d2d;color:#969696;font:400 11px/1 "Segoe UI",system-ui,sans-serif;cursor:pointer}
+.vscode-tabs{display:flex;align-items:stretch;height:34px;background:#252526;border-bottom:1px solid #2b2b2b;overflow-x:auto;overflow-y:hidden}
+.vscode-tabs>button{display:flex;align-items:center;gap:7px;flex-shrink:0;height:34px;padding:0 12px;border:0;border-right:1px solid #2b2b2b;background:#2d2d2d;color:#969696;font:400 11px/1 "Segoe UI",system-ui,sans-serif;cursor:pointer}
 .vscode-tabs>button.on{background:#1e1e1e;color:#fff;border-top:1px solid #007acc}
 .vscode-tabs>button i{font-style:normal;color:#dcb67a;font-size:9px}
 .vscode-tabs>button span{margin-left:8px;color:#7a7a7a;cursor:pointer;border-radius:3px;padding:0 2px;line-height:1.4}
@@ -535,7 +547,7 @@ html[data-room='on'] .chat-fab-wrap{z-index:260}
 .vscode-empty-actions button{display:flex;align-items:center;gap:7px;padding:6px 12px;border:1px solid #3c3c3c;border-radius:3px;background:#2d2d2d;color:#d4d4d4;font:400 11px/1 "Segoe UI",system-ui,sans-serif;cursor:pointer}
 .vscode-empty-actions button:hover{border-color:#0e639c;background:#333}
 .vscode-empty-actions button i{font-style:normal;color:#dcb67a;font-size:9px}
-.vscode-tab-actions{display:flex;align-items:center;gap:6px;margin-left:auto;padding:0 8px}
+.vscode-tab-actions{display:flex;align-items:center;gap:6px;flex-shrink:0;margin-left:auto;padding:0 8px;background:#252526}
 .vscode-tab-actions button{padding:5px 9px;border:1px solid #3c3c3c;border-radius:3px;background:#333;color:#d4d4d4;font:400 10px/1 "Segoe UI",system-ui,sans-serif;cursor:pointer}
 .vscode-tab-actions button.primary{border-color:#0e639c;background:#0e639c;color:#fff}
 .vscode-breadcrumb{padding:5px 12px;border-bottom:1px solid #2b2b2b;color:#a9a9a9;font:400 10px/1 "Segoe UI",system-ui,sans-serif}
@@ -553,6 +565,12 @@ html[data-room='on'] .chat-fab-wrap{z-index:260}
 .vscode-pane-head{padding:7px 12px;border-bottom:1px solid #2b2b2b;color:#9cdcfe;font:500 10px/1 "Segoe UI",system-ui,sans-serif;letter-spacing:.08em;text-transform:uppercase}
 .vscode-preview iframe,.vscode-preview pre{flex:1;min-height:0;width:100%;padding:10px;border:0;overflow:auto;background:#1e1e1e;color:#d4d4d4;font:400 11px/1.6 var(--mono);white-space:pre-wrap}
 .vscode-preview iframe{background:#fff}
+.vscode-preview .md-view{flex:1;min-height:0;overflow:auto;padding:12px 14px;color:#d4d4d4}
+.vscode-preview .md-view .chat-md{font:400 12px/1.7 "Segoe UI",system-ui,sans-serif}
+.vscode-preview .md-view h3,.vscode-preview .md-view h4{color:#fff;margin:0 0 8px}
+.vscode-preview .md-view p{margin:0 0 10px}
+.vscode-preview .md-view code{background:#2d2d2d;border-color:#3c3c3c;color:#9cdcfe}
+.vscode-preview .md-view a{color:#4fc1ff}
 .vscode-panel{height:208px;flex-shrink:0;border-top:1px solid #2b2b2b;background:#181818}
 .vscode-panel-tabs{display:flex;gap:16px;height:28px;padding:0 14px;border-bottom:1px solid #2b2b2b}
 .vscode-panel-tabs button{border:0;border-bottom:1px solid transparent;background:transparent;color:#8b8b8b;font:500 9px/28px "Segoe UI",system-ui,sans-serif;letter-spacing:.08em;cursor:pointer}

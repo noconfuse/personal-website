@@ -108,7 +108,8 @@ async function viaFreeTTS(text: string, locale: Locale): Promise<string | null> 
 
 /** Inworld TTS：注册即送每月 70 分钟，无需绑卡；音色不如神经声音，但额度宽松 */
 async function viaInworld(text: string, locale: Locale): Promise<string | null> {
-  const key = process.env.INWORLD_API_KEY;
+  // 实际部署里配的是 INWORLD_TTS_KEY（流式接口也用它），别让一次性接口因为变量名不同而永远静音
+  const key = process.env.INWORLD_API_KEY || process.env.INWORLD_TTS_KEY;
   if (!key) return null;
   const body = JSON.stringify({
     text,

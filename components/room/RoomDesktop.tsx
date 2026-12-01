@@ -29,6 +29,16 @@ import { subscribePcCommands } from './pc-bus';
 import { drainComputer, isComputerDead, useComputerPower } from './computer-power';
 import { canReachComputer, setAirplane, setBluetooth, usePcLink } from './pc-link';
 import type { PcCommand } from '@/lib/room-bus';
+import { transform as transpileTypeScript } from 'sucrase';
+import ChatMarkdown from '@/components/ChatMarkdown';
+import {
+  FILE_BY_ID,
+  PROGRAM_FILES,
+  PROGRAM_FILE_NAMES,
+  normalizeProgramFile,
+  type ProgramFileId,
+  type ProgramFileName,
+} from '@/lib/program-files';
 
 type Work = { title: string; year: string; description: string; tags: string[]; link?: string; github?: string; content?: string };
 type Post = { title: string; date: string; description: string; readingTime: string; tags: string[]; content: string };
@@ -37,7 +47,7 @@ type Profile = { intro: string; facts: ReadonlyArray<readonly [string, string]> 
 type AppId = 'explorer' | 'browser' | 'editor' | 'cocos' | 'trae' | 'codex' | 'robot' | 'mines' | 'music' | 'web';
 type GlyphName = AppId | 'pc' | 'recycle';
 type BrowserTab = 'archive' | 'about' | 'log';
-type EditorMode = 'html' | 'robot';
+type EditorMode = ProgramFileId;
 type ExplorerFolder = 'home' | 'music' | 'archive' | 'log' | 'recycle';
 type Cell = { mine: boolean; revealed: boolean; flagged: boolean; adjacent: number };
 type ContextMenu =
@@ -133,6 +143,24 @@ const DEFAULT_ROBOT_CODE = [
   "robot.dance('groove', 6);",
   "log('指令已执行');",
 ].join('\n');
+
+/** 新文件第一次打开时的模板：HTML 和机器人脚本继续用原来的内容 */
+function initialForId(id: EditorMode): string {
+  const name = FILE_BY_ID[id]?.name;
+  if (name === 'index.html') return DEFAULT_HTML;
+  if (name === 'robot.js') return DEFAULT_ROBOT_CODE;
+  return PROGRAM_FILES[name ?? 'main.py'].initial;
+}
+
+/** TypeScript 先在浏览器里转译成 JS，再交给机器人脚本运行时 */
+function runnableCode(id: EditorMode, code: string): string {
+  if (id !== 'ts') return code;
+  try {
+    return transpileTypeScript(code, { transforms: ['typescript'] }).code;
+  } catch (error) {
+    return `log('TypeScript 编译失败：${error instanceof Error ? error.message : String(error)}');`;
+  }
+}
 
 const uiText = {
   zh: {
@@ -420,8 +448,10 @@ function edgeShape(): ReactNode {
 }
 
 export default function RoomDesktop({
-  locale, brand, email, works, posts, profile, roomState, muted, onClose, onRunRobot,
+  hidden = false, locale, brand, email, works, posts, profile, roomState, muted, onClose, onRunRobot,
 }: {
+  /** 桌面一直挂载着执行指令，平时只是把画面藏起来 */
+  hidden?: boolean;
   locale: Locale;
   brand: string;
   email: string;
@@ -460,7 +490,21 @@ export default function RoomDesktop({
   const [htmlCode, setHtmlCode] = useState(DEFAULT_HTML);
   const [previewHtml, setPreviewHtml] = useState(DEFAULT_HTML);
   const [robotCode, setRobotCode] = useState(DEFAULT_ROBOT_CODE);
+  /** 白名单里其他语言的源码：Python / TypeScript / C / Java / Go / Rust 等 */
+  const [extraCode, setExtraCode] = useState<Record<string, string>>({});
   const [robotOutput, setRobotOutput] = useState('');
+  /** CSS / JSON / Markdown 的预览内容，跟着编辑器里的源码走 */
+  const [assetPreview, setAssetPreview] = useState('');
+
+  const fileDef = FILE_BY_ID[editorMode] ?? FILE_BY_ID.html;
+  const codeOf = (id: EditorMode) => (
+    id === 'html' ? htmlCode : id === 'robot' ? robotCode : extraCode[id] ?? initialForId(id)
+  );
+  const setCode = (id: EditorMode, value: string) => {
+    if (id === 'html') setHtmlCode(value);
+    else if (id === 'robot') setRobotCode(value);
+    else setExtraCode((prev) => ({ ...prev, [id]: value }));
+  };
 
   const [board, setBoard] = useState<Cell[][] | null>(null);
   const [gameState, setGameState] = useState<'ready' | 'playing' | 'won' | 'lost'>('ready');
@@ -519,9 +563,11 @@ export default function RoomDesktop({
       setTermUnlocked(saved.terminal.unlocked);
       setTermHistory(saved.terminal.history);
       setTerminalLines(saved.terminal.lines);
-      setEditorMode(saved.editor.mode);
+      const mode = saved.editor.mode as EditorMode;
+      setEditorMode(mode in FILE_BY_ID ? mode : 'html');
       if (saved.editor.html) { setHtmlCode(saved.editor.html); setPreviewHtml(saved.editor.html); }
       if (saved.editor.robot) setRobotCode(saved.editor.robot);
+      setExtraCode(saved.editor.files ?? {});
       restoreTrack(saved.music.trackIndex);
       if (['home', 'music', 'archive', 'log', 'recycle'].includes(saved.explorerFolder)) {
         setExplorerFolder(saved.explorerFolder as ExplorerFolder);
@@ -576,7 +622,7 @@ export default function RoomDesktop({
       positions,
       sizes,
       terminal: { cwd: termCwd, unlocked: termUnlocked, history: termHistory, lines: terminalLines.slice(-80) },
-      editor: { mode: editorMode, html: htmlCode, robot: robotCode },
+      editor: { mode: editorMode, html: htmlCode, robot: robotCode, files: extraCode },
       music: { trackIndex: music.index },
       explorerFolder,
       browserTab,
@@ -584,7 +630,7 @@ export default function RoomDesktop({
     const pending = snapshotRef.current;
     const timer = window.setTimeout(() => saveDesktop(pending), 250);
     return () => window.clearTimeout(timer);
-  }, [hydrated, openWindows, positions, sizes, termCwd, termUnlocked, termHistory, terminalLines, editorMode, htmlCode, robotCode, trackIndex, explorerFolder, browserTab]);
+  }, [hydrated, openWindows, positions, sizes, termCwd, termUnlocked, termHistory, terminalLines, editorMode, htmlCode, robotCode, extraCode, trackIndex, explorerFolder, browserTab]);
 
   // 关电脑那一刻可能还在防抖窗口里：走之前把最后一步写掉
   useEffect(() => () => {
@@ -892,13 +938,30 @@ export default function RoomDesktop({
     setPreviewHtml(htmlCode);
   };
 
-  const runRobot = () => {
+  /** 运行当前文件：网页/静态文件预览，JS/TS 真执行，其他语言只保存并说清跑不了 */
+  const runCurrent = () => {
+    if (!openFiles.length) return;
     if (!canOperateRobot()) {
       notify(t.lowPower);
       return;
     }
-    drainComputer(1.2);
-    setRobotOutput(onRunRobot(robotCode).join('\n'));
+    if (fileDef.run === 'preview') {
+      if (fileDef.view === 'html') runHtml();
+      else {
+        drainComputer(0.3);
+        setAssetPreview(codeOf(editorMode));
+      }
+      return;
+    }
+    if (fileDef.run === 'script') {
+      drainComputer(1.2);
+      setRobotOutput(onRunRobot(runnableCode(editorMode, codeOf(editorMode))).join('\n'));
+      return;
+    }
+    drainComputer(0.3);
+    setRobotOutput(locale === 'zh'
+      ? `${fileDef.name} 已保存；这台机器没装 ${fileDef.lang} 运行环境，跑不了。`
+      : `${fileDef.name} saved; no ${fileDef.lang} runtime on this machine.`);
   };
 
   const handleChoice = (choice: BoatChoice) => {
@@ -1090,8 +1153,8 @@ export default function RoomDesktop({
     </div>
   );
 
-  const editorCode = editorMode === 'html' ? htmlCode : robotCode;
-  const fileName = editorMode === 'html' ? 'index.html' : 'robot.js';
+  const editorCode = codeOf(editorMode);
+  const fileName = fileDef.name;
   const codeLines = editorCode.split('\n');
 
   /** 打开一个文件：已经在标签条里就只是切过去 */
@@ -1111,8 +1174,8 @@ export default function RoomDesktop({
     drainComputer(0.1);
     setRobotOutput('');
     setPreviewHtml(DEFAULT_HTML);
-    if (editorMode === 'html') setHtmlCode(DEFAULT_HTML);
-    else setRobotCode(DEFAULT_ROBOT_CODE);
+    setAssetPreview('');
+    setCode(editorMode, initialForId(editorMode));
   };
 
   const updateCursor = (element: HTMLTextAreaElement) => {
@@ -1144,10 +1207,15 @@ export default function RoomDesktop({
     const command = raw.trim();
     if (!command) return;
     const promptLine: OutputLine = { text: `${promptPath(termCwd)} > ${command}`, tone: 'accent' };
-    // 编辑器自己的入口：run 交给上面的预览 / 机器人执行
+    // 编辑器自己的入口：run 交给上面的预览 / 脚本执行 / 源码保存
     if (command === 'run') {
-      if (editorMode === 'html') runHtml(); else runRobot();
-      setTerminalLines((lines) => [...lines, promptLine, { text: editorMode === 'html' ? 'preview ready on file:///3088' : 'robot script queued', tone: 'ok' as const }].slice(-160));
+      runCurrent();
+      const note = fileDef.run === 'preview'
+        ? 'preview ready on file:///3088'
+        : fileDef.run === 'script'
+          ? `${fileDef.name} queued`
+          : `${fileDef.name} saved (no ${fileDef.lang} runtime)`;
+      setTerminalLines((lines) => [...lines, promptLine, { text: note, tone: 'ok' as const }].slice(-160));
       pushHistory(command);
       return;
     }
@@ -1187,20 +1255,25 @@ export default function RoomDesktop({
           <div className="vscode-side-title">EXPLORER</div>
           <div className="vscode-tree-root">3088</div>
           <div className="vscode-tree">
-            <button type="button" className={editorMode === 'html' ? 'on' : ''} onClick={() => setEditorMode('html')}><i>◇</i>index.html</button>
-            <button type="button" className={editorMode === 'robot' ? 'on' : ''} onClick={() => setEditorMode('robot')}><i>JS</i>robot.js</button>
-            <button type="button" disabled><i>≡</i>README.md</button>
+            {PROGRAM_FILE_NAMES.map((name) => {
+              const def = PROGRAM_FILES[name];
+              return (
+                <button key={def.id} type="button" className={editorMode === def.id ? 'on' : ''} onClick={() => openFile(def.id)}>
+                  <i>{def.badge}</i>{name}
+                </button>
+              );
+            })}
           </div>
           <div className="vscode-side-title">OUTLINE</div>
-          <div className="vscode-outline">P-9 · room controller</div>
+          <div className="vscode-outline">{fileDef.name} · {fileDef.lang}</div>
         </aside>
 
         <div className="vscode-main">
           <div className="vscode-tabs">
             {openFiles.map((file) => (
               <button key={file} type="button" className={editorMode === file ? 'on' : ''} onClick={() => setEditorMode(file)}>
-                <i>{file === 'html' ? '◇' : 'JS'}</i>
-                {file === 'html' ? 'index.html' : 'robot.js'}
+                <i>{FILE_BY_ID[file]?.badge ?? '·'}</i>
+                {FILE_BY_ID[file]?.name ?? file}
                 <span
                   role="button"
                   tabIndex={0}
@@ -1219,7 +1292,7 @@ export default function RoomDesktop({
             ))}
             <div className="vscode-tab-actions">
               <button type="button" onClick={clearEditor}>{t.clear}</button>
-              <button type="button" className="primary" onClick={editorMode === 'html' ? runHtml : runRobot} disabled={!openFiles.length}>▷ {t.run}</button>
+              <button type="button" className="primary" onClick={runCurrent} disabled={!openFiles.length}>▷ {t.run}</button>
             </div>
           </div>
 
@@ -1229,8 +1302,11 @@ export default function RoomDesktop({
             <div className="vscode-empty">
               <p>{t.noFileOpen}</p>
               <div className="vscode-empty-actions">
-                <button type="button" onClick={() => openFile('html')}><i>◇</i>index.html</button>
-                <button type="button" onClick={() => openFile('robot')}><i>JS</i>robot.js</button>
+                {PROGRAM_FILE_NAMES.slice(0, 4).map((name) => (
+                  <button key={name} type="button" onClick={() => openFile(PROGRAM_FILES[name].id)}>
+                    <i>{PROGRAM_FILES[name].badge}</i>{name}
+                  </button>
+                ))}
               </div>
             </div>
           ) : (
@@ -1244,7 +1320,7 @@ export default function RoomDesktop({
                 aria-label={t.source}
                 value={editorCode}
                 onChange={(event) => {
-                  if (editorMode === 'html') setHtmlCode(event.target.value); else setRobotCode(event.target.value);
+                  setCode(editorMode, event.target.value);
                   updateCursor(event.currentTarget);
                 }}
                 onSelect={(event) => updateCursor(event.currentTarget)}
@@ -1257,9 +1333,22 @@ export default function RoomDesktop({
               </div>
             </div>
             <div className="vscode-preview">
-              <div className="vscode-pane-head">{editorMode === 'html' ? t.preview : t.output}</div>
-              {editorMode === 'html' ? (
+              <div className="vscode-pane-head">{fileDef.run === 'preview' ? t.preview : t.output}</div>
+              {fileDef.view === 'html' ? (
                 <iframe title="preview" sandbox="allow-scripts" srcDoc={previewHtml} />
+              ) : fileDef.view === 'css' ? (
+                <iframe
+                  title="preview"
+                  sandbox="allow-scripts"
+                  srcDoc={`<!doctype html><html><head><style>${(assetPreview || codeOf('css')).replace(/<\/style/gi, '<\\/style')}</style></head><body><h3>3088</h3><p>Sector 07 — style preview</p><button>sample button</button></body></html>`}
+                />
+              ) : fileDef.view === 'json' ? (
+                <pre className="json-view">{(() => {
+                  const raw = assetPreview || codeOf('json');
+                  try { return JSON.stringify(JSON.parse(raw), null, 2); } catch { return raw; }
+                })()}</pre>
+              ) : fileDef.view === 'md' ? (
+                <div className="md-view"><ChatMarkdown text={assetPreview || codeOf('md')} locale={locale} /></div>
               ) : (
                 <pre>{robotOutput || '// output will appear here'}</pre>
               )}
@@ -1314,7 +1403,7 @@ export default function RoomDesktop({
         <span className="spacer" />
         <span>Ln {cursor.line}, Col {cursor.col}</span>
         <span>UTF-8</span>
-        <span>{editorMode === 'html' ? 'HTML' : 'JavaScript'}</span>
+        <span>{fileDef.lang}</span>
         <span>3088</span>
       </div>
     </div>
@@ -1729,17 +1818,28 @@ export default function RoomDesktop({
         break;
       case 'pc.write': {
         if (!canOperateRobot()) { notify(t.lowPower); return; }
+        const name = normalizeProgramFile(command.file);
+        if (!name) { notify(t.pcNoApp); return; }
+        const def = PROGRAM_FILES[name];
         const code = command.code;
-        if (command.file === 'robot.js') {
-          openFile('robot');
-          setRobotCode(code);
-          setRobotOutput(onRunRobot(code).join('\n'));
-          notify(t.pcRanScript);
-        } else {
-          openFile('html');
-          setHtmlCode(code);
-          setPreviewHtml(code);
+        setCode(def.id, code);
+        openFile(def.id);
+        if (def.run === 'preview') {
+          if (def.view === 'html') setPreviewHtml(code);
+          else setAssetPreview(code);
           notify(t.pcRanPage);
+        } else if (def.run === 'script') {
+          if (command.run === false) {
+            setRobotOutput(locale === 'zh' ? '写好了，还没运行。' : 'Written, not run yet.');
+          } else {
+            setRobotOutput(onRunRobot(runnableCode(def.id, code)).join('\n'));
+            notify(t.pcRanScript);
+          }
+        } else if (def.run === 'source') {
+          setRobotOutput(locale === 'zh'
+            ? `${name} 已保存；这台机器没装 ${def.lang} 运行环境。`
+            : `${name} saved; no ${def.lang} runtime on this machine.`);
+          notify(t.pcRanScript);
         }
         drainComputer(0.8);
         openApp('editor');
@@ -1791,7 +1891,7 @@ export default function RoomDesktop({
 
   return (
     <div
-      className="win-os"
+      className={`win-os${hidden ? ' win-os-hidden' : ''}`}
       onContextMenu={(event) => showContext(event, { kind: 'desktop' })}
       onPointerDown={(event) => {
         if (!(event.target as HTMLElement).closest('.win-context')) setContextMenu(null);

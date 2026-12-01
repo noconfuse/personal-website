@@ -139,7 +139,9 @@ function createInitialWorld(): RoomWorld {
     drawer: 'closed',
     radio: 'silent',
     fuse: 'missing',
-    computerOn: false,
+    // 桌上那台机器默认是开着的：屏幕亮着，读数就得说它开着。
+    // 关机只在本次访问里生效，刷新回来又是一台开着的旧机器。
+    computerOn: true,
     discovered: [],
   };
 }
@@ -206,7 +208,8 @@ function normalizeWorld(input: unknown): RoomWorld {
     drawer: pickEnum(data.drawer, ['closed', 'open'] as const, base.drawer),
     radio: pickEnum(data.radio, ['silent', 'tuned'] as const, base.radio),
     fuse: pickEnum(data.fuse, ['missing', 'held', 'installed'] as const, base.fuse),
-    computerOn: Boolean(data.computerOn),
+    // 不沿用上次的开关状态：新一次访问屏幕就是亮的，账本必须跟屏幕一致
+    computerOn: true,
     discovered: Array.isArray(data.discovered)
       ? data.discovered.filter((item): item is string => typeof item === 'string').slice(0, 40)
       : [],

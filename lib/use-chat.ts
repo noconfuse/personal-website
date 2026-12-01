@@ -74,7 +74,13 @@ export function useChat(initialGreeting: string, options: ChatOptions = {}) {
       if (!raw) return;
       const saved = JSON.parse(raw) as { messages?: ChatMessage[]; summary?: string };
       if (saved.messages?.length) {
-        setMessages(saved.messages);
+        // 旧版本把「刚才走神了」当成回答存了下来，读档时丢掉，别让它一直挂在对话里
+        const cleaned = saved.messages.filter((message) => {
+          if (message.role !== 'assistant') return true;
+          const text = message.content.trim();
+          return Boolean(text) && !text.startsWith('（刚才走神了') && !text.startsWith('(It said nothing');
+        });
+        setMessages(cleaned);
         summaryRef.current = saved.summary ?? '';
       }
     } catch {
@@ -82,10 +88,14 @@ export function useChat(initialGreeting: string, options: ChatOptions = {}) {
     }
   }, [storageKey]);
 
+  // 流式过程中也要落盘：以前 streaming 时整个跳过，聊到一半关掉面板会丢掉刚发出去的这句。
+  // 末尾那条空气泡只是「正在打字」的占位，存下来会变成一句没头没尾的空话，存之前去掉。
   useEffect(() => {
-    if (!storageKey || streaming) return;
+    if (!storageKey) return;
+    const last = messages[messages.length - 1];
+    const savedMessages = last?.role === 'assistant' && !last.content ? messages.slice(0, -1) : messages;
     try {
-      window.localStorage.setItem(storageKey, JSON.stringify({ messages, summary: summaryRef.current }));
+      window.localStorage.setItem(storageKey, JSON.stringify({ messages: savedMessages, summary: summaryRef.current }));
     } catch {
       // 隐私模式下写不进去也不影响对话
     }
@@ -97,14 +107,17 @@ export function useChat(initialGreeting: string, options: ChatOptions = {}) {
       if (!trimmed || streaming) return;
 
       const history = [...messages, { role: 'user' as const, content: trimmed }];
-      const compacted = compactHistory(history, summaryRef.current);
-      summaryRef.current = compacted.summary;
+      const previousSummary = summaryRef.current;
+      const compacted = compactHistory(history, previousSummary);
+      // 摘要只在整轮回答成功后才提交。以前失败也推进，502 一次就把被压掉的旧话永久丢了。
       setMessages([...history, { role: 'assistant' as const, content: '' }]);
       setStreaming(true);
       setError('');
 
       const controller = new AbortController();
       abortRef.current = controller;
+      let full = '';
+      let streamError = '';
 
       try {
         const response = await fetch('/api/me', {
@@ -130,7 +143,6 @@ export function useChat(initialGreeting: string, options: ChatOptions = {}) {
         const decoder = new TextDecoder();
         let buffer = '';
         let done = false;
-        let full = '';
         let pendingSpeech = '';
 
         while (!done) {
@@ -150,6 +162,12 @@ export function useChat(initialGreeting: string, options: ChatOptions = {}) {
             }
             try {
               const json = JSON.parse(payload);
+              // 流已经开了，HTTP 状态码改不了；服务端用 __error 报失败
+              if (typeof json.__error === 'string') {
+                streamError = json.__error;
+                done = true;
+                break;
+              }
               // P-9 的工具调用：先驱动房间，不进入文字气泡
               if (json.__roomCommand) {
                 window.dispatchEvent(new CustomEvent('room:command', { detail: json.__roomCommand }));
@@ -181,22 +199,32 @@ export function useChat(initialGreeting: string, options: ChatOptions = {}) {
             }
           }
         }
+        if (streamError) throw new Error(streamError);
         if (options.onSentence && pendingSpeech.trim()) {
           const value = cleanSentence(pendingSpeech);
           if (value.length >= 2) options.onSentence(value);
         }
         if (full.trim()) options.onComplete?.(full.trim());
-      } catch (err) {
-        if ((err as Error).name !== 'AbortError') {
-          const message = err instanceof Error ? err.message : '出错了';
+        else {
+          // 流里一个字都没有：别在气泡里留一片空白，看起来像坏了
+          const empty = locale === 'en' ? '(It said nothing.)' : '（它没出声。）';
           setMessages((current) => {
             const next = current.slice();
             const last = next[next.length - 1];
             if (last?.role === 'assistant' && !last.content) {
-              next[next.length - 1] = { ...last, content: `（刚才走神了：${message}）` };
+              next[next.length - 1] = { ...last, content: empty };
             }
             return next;
           });
+        }
+        // 回答真的走完了才提交摘要；失败时旧消息还在，重发能接上
+        summaryRef.current = compacted.summary;
+      } catch (err) {
+        if ((err as Error).name !== 'AbortError') {
+          const message = err instanceof Error ? err.message : '出错了';
+          summaryRef.current = previousSummary;
+          // 错误不混进对话历史，否则下一次会把「刚才走神了」当成 P-9 说过的话接着聊
+          if (!full.trim()) setMessages(history);
           setError(message);
         }
       } finally {
@@ -208,6 +236,7 @@ export function useChat(initialGreeting: string, options: ChatOptions = {}) {
   );
 
   const stop = useCallback(() => abortRef.current?.abort(), []);
+  const clearError = useCallback(() => setError(''), []);
   const reset = useCallback(() => {
     abortRef.current?.abort();
     summaryRef.current = '';
@@ -219,5 +248,5 @@ export function useChat(initialGreeting: string, options: ChatOptions = {}) {
     setError('');
   }, [initialGreeting, storageKey]);
 
-  return { messages, streaming, error, send, stop, reset };
+  return { messages, streaming, error, send, stop, reset, clearError };
 }

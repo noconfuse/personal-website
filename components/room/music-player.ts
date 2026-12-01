@@ -11,7 +11,7 @@ export type MusicTrack = { src: string; title: string; artist?: string };
 /** 场景侧提供的接入点：把音频元素挂到电脑的 PositionalAudio 上 */
 export type MusicSink = {
   attach: (element: HTMLAudioElement) => boolean;
-  resume: () => void;
+  resume: () => Promise<void> | void;
 };
 
 let sink: MusicSink | null = null;
@@ -153,12 +153,23 @@ export function play(index?: number): void {
     commit({ index: target, time: 0, duration: 0 });
     setSource(target);
   }
-  sink?.resume();
   sink?.attach(el);
   commit({ playing: true, error: '' });
-  void el.play().then(
-    () => { failStreak = 0; },
-    () => commit({ playing: false, error: 'fail' }),
+
+  const ok = () => { failStreak = 0; };
+  const fail = (retry: boolean) => {
+    // 音频上下文还没被浏览器解锁时 play() 会被拒，隔一下再试一次；
+    // 还不行才认输——「要按两次才响」多半就是第一次撞在这儿
+    if (retry) {
+      window.setTimeout(() => { void el.play().then(ok, () => commit({ playing: false, error: 'fail' })); }, 240);
+      return;
+    }
+    commit({ playing: false, error: 'fail' });
+  };
+  // 先等 AudioContext 起来再放，否则元素在响、图还没通，听不到声音
+  Promise.resolve(sink?.resume()).then(
+    () => { void el.play().then(ok, () => fail(true)); },
+    () => { void el.play().then(ok, () => fail(true)); },
   );
 }
 

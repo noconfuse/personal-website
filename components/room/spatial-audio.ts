@@ -68,11 +68,16 @@ export function bindMusicSource(element: HTMLAudioElement, anchor: THREE.Object3
   }
 }
 
-/** 浏览器要求用户手势之后才允许出声 */
-export function resumeAudio(): void {
-  if (!listener) return;
+/**
+ * 浏览器要求用户手势之后才允许出声。
+ * 返回 Promise：播放器要等上下文真的跑起来再 play()，否则第一声是哑的。
+ */
+export function resumeAudio(): Promise<void> {
+  if (!listener) return Promise.resolve();
   const ctx = listener.context;
-  if (ctx.state === 'suspended') void ctx.resume();
+  if (ctx.state === 'suspended') return ctx.resume().then(() => undefined, () => undefined);
+  if (ctx.state === 'interrupted') return ctx.resume().then(() => undefined, () => undefined);
+  return Promise.resolve();
 }
 
 /** 整体静音 / 取消静音：连环境音一起关，用于 HUD 的喇叭按钮 */
