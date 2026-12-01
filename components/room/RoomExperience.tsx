@@ -11,17 +11,19 @@ import * as THREE from 'three';
 import type { Locale } from '@/config/site';
 import { ROOM_COPY, type HotspotId } from './copy';
 import { buildRoomCanvases } from './textures';
-import { buildRoom, CAMERA_POS, type RoomScene } from './build';
+import { buildRoom, CAMERA_POS, isDancePattern, type RoomScene } from './build';
 import { createAudioEngine, type AudioEngine } from './audio';
 import { speakText, stopSpeech } from '@/lib/client-tts';
-import type { RoomCommand } from '@/lib/room-bus';
+import type { RoomCommand, PcCommand } from '@/lib/room-bus';
 import { isPcCommand } from '@/lib/room-bus';
 import { clearPcQueue, emitPcCommand } from './pc-bus';
 import { CLUE_BY_HOTSPOT } from '@/lib/story-clues';
 import { parseArticle } from './article';
 import RoomDesktop from './RoomDesktop';
-import { disposeMusic, pause as pauseMusic, setMusicSink, useMusicPlaying, useMusicTitle } from './music-player';
+import { disposeMusic, getMusicState, loadTracks, next as nextMusic, pause as pauseMusic, play as playMusic, prev as prevMusic, setMusicSink, useMusicPlaying, useMusicTitle } from './music-player';
 import { attachListener, bindMusicSource, disposeSpatialAudio, resumeAudio, setAudioMuted } from './spatial-audio';
+import { canReachComputer, initPcLink } from './pc-link';
+import { drainComputer, initComputerPower, trickleComputer, useComputerPower } from './computer-power';
 import {
   POWER_CRITICAL,
   POWER_LOW,
@@ -152,6 +154,9 @@ export default function RoomExperience({
   // 屋内账本：进入房间就按屋内日期结算一次，之后每分钟检查是否翻日
   useEffect(() => {
     initRoomState();
+    // 电脑有自己的电芯，和 P-9 之间还隔着一条蓝牙
+    initComputerPower();
+    initPcLink();
     const dayTimer = window.setInterval(() => syncRoomDay(), 60_000);
     const powerTimer = window.setInterval(() => tickPowerUsage(), 30_000);
     return () => {
@@ -205,6 +210,47 @@ export default function RoomExperience({
     robotLineTimer.current = window.setTimeout(() => setRobotLine(null), 5200);
   }, [speak]);
 
+  /**
+   * P-9 的音乐指令：直接驱动房间级播放器，不用把电脑桌面拉起来。
+   * 说「关掉音乐」就只是关掉音乐，屏幕不该跳出来。
+   */
+  const applyMusicCommand = useCallback((command: Extract<PcCommand, { type: 'pc.music' }>) => {
+    const music = getMusicState();
+    if (command.action === 'pause') {
+      pauseMusic();
+      return;
+    }
+    if (command.action === 'next') {
+      nextMusic();
+      return;
+    }
+    if (command.action === 'prev') {
+      prevMusic();
+      return;
+    }
+    if (!music.tracks.length) {
+      showRobotNotice(copy.labels.musicEmpty);
+      return;
+    }
+    if (command.action === 'select') {
+      const index = Math.max(0, Math.floor(Number(command.track ?? 1) - 1));
+      if (index >= music.tracks.length) {
+        showRobotNotice(copy.labels.musicEmpty);
+        return;
+      }
+      drainComputer(0.2);
+      playMusic(index);
+      return;
+    }
+    if (music.playing) {
+      // toggle 才是「再按一次就停」，play 只负责开始
+      if (command.action === 'toggle') pauseMusic();
+      return;
+    }
+    drainComputer(0.3);
+    playMusic();
+  }, [showRobotNotice, copy.labels.musicEmpty]);
+
   /** 中控指令统一入口：终端、AI 对话、未来自动化都从这里耗电并受限 */
   const applyRoomCommand = useCallback((command: RoomCommand) => {
     if (!command) return;
@@ -215,11 +261,31 @@ export default function RoomExperience({
         showRobotNotice(copy.labels.computerDead);
         return;
       }
-      // 耗电由电脑那边按具体动作扣（开应用、放歌、跑程序各不相同），这里不重复收
-      if (!openRef.current) {
+      // 它俩是蓝牙连的，链路断了 P-9 够不到那台机器
+      if (!canReachComputer()) {
+        showRobotNotice(copy.labels.noBluetooth);
+        return;
+      }
+
+      // 音乐是房间级播放器，不用把电脑打开：P-9 说「关掉音乐」就只是关掉音乐
+      if (command.type === 'pc.music') {
+        applyMusicCommand(command);
+        return;
+      }
+      if (command.type === 'pc.note') {
+        showRobotNotice(command.text);
+        return;
+      }
+
+      // 剩下的都要看见屏幕：开应用、跑终端、写程序
+      const needsScreen = command.type === 'pc.open' || command.type === 'pc.write' || command.type === 'pc.terminal';
+      if (needsScreen && !openRef.current) {
         openRef.current = 'computer';
         setOpen('computer');
       }
+      // 电脑本来就没开，关窗口这类指令没有意义，别为它把桌面拉起来
+      if (!openRef.current) return;
+
       emitPcCommand(command);
       if (command.type === 'pc.write') {
         recordRoomEvent('control', 'pc.write', { zh: '电脑上写了一段程序并运行。', en: 'A program was written and run on the computer.' });
@@ -254,6 +320,13 @@ export default function RoomExperience({
         control.robot.wave();
         recordRoomEvent('control', 'robot.wave', { zh: '陪护机挥了挥手。', en: 'P-9 waved.' });
         break;
+      case 'robot.dance': {
+        const seconds = Number(command.seconds) || 4;
+        consumePower(0.2 + seconds * 0.12);
+        control.robot.dance(isDancePattern(command.pattern) ? command.pattern : 'groove', seconds);
+        recordRoomEvent('control', 'robot.dance', { zh: '陪护机动了起来。', en: 'P-9 started moving.' });
+        break;
+      }
       case 'robot.setCore':
         consumePower(0.06);
         control.robot.setCore(command.color);
@@ -290,7 +363,7 @@ export default function RoomExperience({
         recordRoomEvent('control', 'breaker.signal', { zh: '配电箱的小灯亮了一下。', en: 'The breaker lamp flickered.' });
         break;
     }
-  }, [speak, showRobotNotice, panels.robot.noPower, panels.robot.offline, copy.hud.lowPower, copy.labels.computerDead]);
+  }, [speak, showRobotNotice, applyMusicCommand, panels.robot.noPower, panels.robot.offline, copy.hud.lowPower, copy.labels.computerDead, copy.labels.noBluetooth]);
 
   // 音效引擎：只在浏览器里造，卸载时收干净
   useEffect(() => {
@@ -347,6 +420,12 @@ export default function RoomExperience({
     const robot = {
       turn: (degrees: unknown) => applyRoomCommand({ type: 'robot.turn', degrees: Number(degrees) || 0 }),
       wave: () => applyRoomCommand({ type: 'robot.wave' }),
+      dance: (pattern: unknown, seconds: unknown) => {
+        const name = String(pattern ?? 'groove');
+        applyRoomCommand({ type: 'robot.dance', pattern: name, seconds: Number(seconds) || 4 });
+        print('DANCE:', name, `${Number(seconds) || 4}s`);
+      },
+      stopDance: () => control.robot.stopDance(),
       setCore: (color: unknown) => applyRoomCommand({ type: 'robot.setCore', color: String(color ?? '') }),
       reset: () => applyRoomCommand({ type: 'robot.reset' }),
       say: (text: unknown) => {
@@ -455,12 +534,19 @@ export default function RoomExperience({
     if (openRef.current === 'computer') closePanel();
   }, [roomState.power, roomState.lightLevel, robotOn, closePanel]);
 
-  // 电脑放歌也吃电：一直放着，电池掉得比待机快一些
+  // 放歌掉的是电脑自己的电芯，不是屋里的电
   useEffect(() => {
     if (!musicPlaying) return;
-    const timer = window.setInterval(() => consumePower(0.05), 4000);
+    const timer = window.setInterval(() => drainComputer(0.05), 4000);
     return () => window.clearInterval(timer);
   }, [musicPlaying]);
+
+  // 屋里还有电时，电脑插在墙上慢慢回一点；屋里断电就靠它自己那块电芯
+  useEffect(() => {
+    if (roomState.power <= POWER_CRITICAL) return;
+    const timer = window.setInterval(() => trickleComputer(1), 60000);
+    return () => window.clearInterval(timer);
+  }, [roomState.power]);
 
   // 断电就唱不动了：声音停下，但曲目还留在那儿，等来电
   useEffect(() => {
@@ -480,6 +566,9 @@ export default function RoomExperience({
     if (robotLineTimer.current !== null) window.clearTimeout(robotLineTimer.current);
     stopSpeech();
   }, [robotOn, inside]);
+
+  // 曲库在房间层就要备好：P-9 说「放首歌」时不能等电脑桌面先被打开过
+  useEffect(() => { void loadTracks(); }, []);
 
   // 房间中控总线：终端、AI 对话、未来的自动化统一从这里驱动场景
   useEffect(() => {

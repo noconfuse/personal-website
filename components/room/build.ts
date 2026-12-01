@@ -15,6 +15,14 @@ export const CAMERA_POS = new THREE.Vector3(0, 1.5, 1.9);
 
 export type RoomHotspot = { id: HotspotId; target: THREE.Object3D };
 
+/** 陪护机能做的几个动作：关节只有一只左臂和一个头，靠晃、点、摆拼出来 */
+export type DancePattern = 'groove' | 'bob' | 'spin' | 'shimmy' | 'bow' | 'nod';
+export const DANCE_PATTERNS: DancePattern[] = ['groove', 'bob', 'spin', 'shimmy', 'bow', 'nod'];
+
+export function isDancePattern(value: unknown): value is DancePattern {
+  return typeof value === 'string' && (DANCE_PATTERNS as string[]).includes(value);
+}
+
 /** 电脑终端里能调用的「场景 API」：只暴露这些，不让代码碰渲染器 */
 export type RoomControl = {
   robot: {
@@ -24,6 +32,10 @@ export type RoomControl = {
     turn: (degrees: number) => void;
     /** 挥一下胳膊 */
     wave: () => void;
+    /** 跳一段：groove 摇摆 / bob 蹲起 / spin 转圈 / shimmy 抖 / bow 鞠躬 / nod 点头 */
+    dance: (pattern: DancePattern, seconds?: number) => void;
+    /** 停下正在跳的动作 */
+    stopDance: () => void;
     /** 换胸腔核心的颜色，颜色名或 #rrggbb */
     setCore: (color: string) => void;
     /** 回到废铁堆里的样子 */
@@ -138,6 +150,10 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   let robotTargetZ = -1.85;
   let robotTurn = 0;
   let robotWave = 0;
+  // 舞蹈：只记「跳哪个、从什么时候到什么时候」，姿态每帧现算，不占内存
+  let dancePattern: DancePattern | null = null;
+  let danceStart = 0;
+  let danceEnd = 0;
   let coreOverride: THREE.Color | null = null;
   let lightLevel = 1;
   let flickerUntil = 0;
@@ -1322,9 +1338,68 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
     // 终端指令：走位 / 转身 / 挥手都做缓动，像一台旧机器在费力地动
     robot.position.x += (robotTargetX - robot.position.x) * Math.min(1, dt * 3.4);
     robot.position.z += (robotTargetZ - robot.position.z) * Math.min(1, dt * 3.4);
+
+    // 舞蹈：关节少，所以只调姿态（晃、点、摆、前倾），不去动位置
+    if (dancePattern && elapsed >= danceEnd) dancePattern = null;
+    let danceSway = 0;
+    let danceBob = 0;
+    let danceLean = 0;
+    let danceNod = 0;
+    let danceTilt = 0;
+    let danceArm = 0;
+    if (dancePattern) {
+      const span = Math.max(0.001, danceEnd - danceStart);
+      const progress = Math.min(1, Math.max(0, (elapsed - danceStart) / span));
+      switch (dancePattern) {
+        case 'groove': {
+          const beat = Math.sin(elapsed * 5.4);
+          danceSway = beat * 0.1;
+          danceBob = Math.abs(beat) * 0.035;
+          danceNod = Math.sin(elapsed * 5.4 + 0.7) * 0.14;
+          danceArm = beat * 0.5;
+          break;
+        }
+        case 'bob': {
+          const beat = Math.sin(elapsed * 7.2);
+          danceBob = (beat * 0.5 + 0.5) * 0.07;
+          danceNod = -beat * 0.09;
+          danceArm = beat * 0.28;
+          break;
+        }
+        case 'spin': {
+          robotTurn += dt * 2.7;
+          danceSway = Math.sin(elapsed * 9) * 0.035;
+          danceArm = 0.6;
+          break;
+        }
+        case 'shimmy': {
+          const beat = Math.sin(elapsed * 16);
+          danceSway = beat * 0.035;
+          danceTilt = beat * 0.1;
+          danceArm = -0.3 + beat * 0.22;
+          break;
+        }
+        case 'bow': {
+          // 一次深鞠躬：起手 → 到底 → 起身，用半个正弦包住
+          danceLean = Math.sin(progress * Math.PI) * 0.5;
+          danceArm = -Math.sin(progress * Math.PI) * 0.4;
+          break;
+        }
+        case 'nod': {
+          danceNod = Math.sin(elapsed * 8) * 0.22;
+          break;
+        }
+      }
+    }
+
+    robot.position.y = danceBob;
+    robot.rotation.z = -0.07 + danceSway;
+    robot.rotation.x = danceLean;
     robot.rotation.y += (robotBaseYaw + robotTurn - robot.rotation.y) * Math.min(1, dt * 4);
     robotWave = Math.max(0, robotWave - dt * 0.55);
-    armL.rotation.z = 0.22 + Math.sin(elapsed * 13) * 0.85 * robotWave;
+    head.rotation.x = danceNod;
+    head.rotation.z = danceTilt;
+    armL.rotation.z = 0.22 + Math.sin(elapsed * 13) * 0.85 * robotWave + danceArm;
 
     // 铁皮箱的盖子：屋里唯一会动的挡光物，动的时候才重画阴影
     const lidTarget = boxOpen ? -1.75 : 0;
@@ -1384,6 +1459,17 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
       wave() {
         robotWave = 1;
       },
+      dance(pattern, seconds) {
+        if (!isDancePattern(pattern)) return;
+        const now = last < 0 ? 0 : last;
+        const length = THREE.MathUtils.clamp(Number(seconds) || 4, 0.6, 30);
+        dancePattern = pattern;
+        danceStart = now;
+        danceEnd = now + length;
+      },
+      stopDance() {
+        dancePattern = null;
+      },
       setCore(color) {
         try {
           coreOverride = new THREE.Color(color);
@@ -1396,6 +1482,7 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
         robotTargetZ = -1.85;
         robotTurn = 0;
         robotWave = 0;
+        dancePattern = null;
         coreOverride = null;
         lightLevel = 1;
         flickerUntil = 0;

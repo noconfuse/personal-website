@@ -23,9 +23,11 @@ import {
   useMusic,
 } from './music-player';
 import type { RoomState, BoatChoice } from './room-state';
-import { POWER_CRITICAL, applyBoatChoice, canOperateRobot, consumePower, markDiscovered } from './room-state';
+import { POWER_CRITICAL, applyBoatChoice, canOperateRobot, markDiscovered } from './room-state';
 import { parseArticle } from './article';
 import { subscribePcCommands } from './pc-bus';
+import { drainComputer, isComputerDead, useComputerPower } from './computer-power';
+import { canReachComputer, setAirplane, setBluetooth, usePcLink } from './pc-link';
 import type { PcCommand } from '@/lib/room-bus';
 
 type Work = { title: string; year: string; description: string; tags: string[]; link?: string; github?: string; content?: string };
@@ -125,9 +127,10 @@ button:hover{background:rgba(79,195,161,.12)}
 </html>`;
 
 const DEFAULT_ROBOT_CODE = [
-  '// 让陪护机说句话，再挥挥手',
+  '// 让陪护机说句话，挥挥手，再跳一段',
   "robot.say('你好，我是陪护机 P-9。');",
   'robot.wave();',
+  "robot.dance('groove', 6);",
   "log('指令已执行');",
 ].join('\n');
 
@@ -158,6 +161,10 @@ const uiText = {
     pcNoApp: '这台机器上没有这个程序。',
     pcRanPage: '页面已经在预览里跑起来了。',
     pcRanScript: '脚本跑完了，输出在下面。',
+    linkOn: 'P-9 · 蓝牙已连接',
+    linkOff: 'P-9 · 未连接',
+    pcBattery: '这台机器的电芯',
+    pcDead: '电芯空了，屏幕熄了。',
   },
   en: {
     start: 'Start', search: 'Search apps, files and settings', searchShort: 'Search', pinned: 'Pinned', shutdown: 'Back to room',
@@ -185,6 +192,10 @@ const uiText = {
     pcNoApp: 'There is no such program on this machine.',
     pcRanPage: 'The page is running in the preview.',
     pcRanScript: 'The script finished; output is below.',
+    linkOn: 'P-9 · Bluetooth connected',
+    linkOff: 'P-9 · Not connected',
+    pcBattery: 'This machine’s cell',
+    pcDead: 'The cell is empty. The screen went out.',
   },
 } as const;
 
@@ -453,6 +464,10 @@ export default function RoomDesktop({
   // 音乐状态在房间级播放器里，桌面只是它的一个界面
   const music = useMusic();
   const { tracks, index: trackIndex, playing: musicOn, time: audioTime, duration: audioDuration } = music;
+  // 这台机器有自己的电芯，和屋里的电不是一个账本
+  const computerPower = useComputerPower();
+  const link = usePcLink();
+  const linked = link.bluetooth && !link.airplane;
   const dragRef = useRef<{ id: AppId; dx: number; dy: number } | null>(null);
   const resizeRef = useRef<{
     id: AppId;
@@ -477,6 +492,12 @@ export default function RoomDesktop({
   const toastTimer = useRef<number | null>(null);
   const currentTrack = tracks[trackIndex] ?? null;
   const [hydrated, setHydrated] = useState(false);
+
+  const notify = useCallback((text: string) => {
+    setToast(text);
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(''), 3600);
+  }, []);
 
   /* ---- 恢复上次离开时的桌面：窗口、终端、编辑器、音乐 ---- */
   useEffect(() => {
@@ -574,6 +595,13 @@ export default function RoomDesktop({
 
   useEffect(() => { void loadTracks(); }, []);
 
+  // 电芯见底：屏幕熄掉，桌面退出。这块电和屋里的电不是一个账本，屋里还有电也救不了它
+  useEffect(() => {
+    if (computerPower > 0.05) return;
+    notify(t.pcDead);
+    onClose();
+  }, [computerPower, notify, onClose, t.pcDead]);
+
   useEffect(() => {
     const move = (event: PointerEvent) => {
       const resize = resizeRef.current;
@@ -631,12 +659,6 @@ export default function RoomDesktop({
     };
   }, []);
 
-  const notify = useCallback((text: string) => {
-    setToast(text);
-    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(''), 3600);
-  }, []);
-
   const showContext = (event: ReactMouseEvent, target: { kind: ContextMenu['kind']; id?: AppId }) => {
     event.preventDefault();
     event.stopPropagation();
@@ -661,12 +683,17 @@ export default function RoomDesktop({
   }, [openWindows.robot, minimized.robot]);
 
   const openApp = useCallback((id: AppId) => {
+    // 电芯空了就什么都打不开，屏幕本身也点不亮
+    if (isComputerDead()) {
+      notify(t.pcDead);
+      return;
+    }
     const highPower = id === 'editor' || id === 'mines' || id === 'music';
     if (highPower && !canOperateRobot()) {
       notify(t.lowPower);
       return;
     }
-    consumePower(0.18);
+    drainComputer(0.18);
     setOpenWindows((prev) => ({ ...prev, [id]: true }));
     setMinimized((prev) => ({ ...prev, [id]: false }));
     setFocused(id);
@@ -681,7 +708,7 @@ export default function RoomDesktop({
 
   const openWeb = (url: string, title: string) => {
     if (!url) return;
-    consumePower(0.3);
+    drainComputer(0.3);
     setWebUrl(url);
     setWebTitle(title);
     setOpenWindows((prev) => ({ ...prev, web: true }));
@@ -695,7 +722,7 @@ export default function RoomDesktop({
     setBrowserTab(next);
     setWorkIndex(null);
     setPostIndex(null);
-    consumePower(0.04);
+    drainComputer(0.04);
     if (next === 'about') markDiscovered('clue:identity');
   };
 
@@ -739,7 +766,7 @@ export default function RoomDesktop({
       notify(t.musicEmpty);
       return;
     }
-    consumePower(0.3);
+    drainComputer(0.3);
     playMusic();
   };
 
@@ -816,7 +843,7 @@ export default function RoomDesktop({
       notify(t.lowPower);
       return;
     }
-    consumePower(0.03);
+    drainComputer(0.03);
     let base = board;
     if (!base) {
       base = createBoard(SIZE, MINES, row, col);
@@ -838,7 +865,7 @@ export default function RoomDesktop({
 
   const flagCell = (row: number, col: number) => {
     if (!board || gameState === 'won' || gameState === 'lost') return;
-    consumePower(0.02);
+    drainComputer(0.02);
     setBoard((prev) => prev!.map((line, r) => line.map((cell, c) => (
       r === row && c === col && !cell.revealed ? { ...cell, flagged: !cell.flagged } : cell
     ))));
@@ -846,7 +873,7 @@ export default function RoomDesktop({
   };
 
   const resetGame = () => {
-    consumePower(0.08);
+    drainComputer(0.08);
     setBoard(null);
     setGameState('ready');
     setFlags(MINES);
@@ -857,7 +884,7 @@ export default function RoomDesktop({
       notify(t.lowPower);
       return;
     }
-    consumePower(0.8);
+    drainComputer(0.8);
     setPreviewHtml(htmlCode);
   };
 
@@ -866,7 +893,7 @@ export default function RoomDesktop({
       notify(t.lowPower);
       return;
     }
-    consumePower(1.2, { zh: '运行机器人脚本', en: 'Robot script run' });
+    drainComputer(1.2);
     setRobotOutput(onRunRobot(robotCode).join('\n'));
   };
 
@@ -1030,7 +1057,7 @@ export default function RoomDesktop({
                 <ul className="room-works room-works-btn">
                   {works.map((item, index) => (
                     <li key={`${item.title}-${index}`}>
-                      <button type="button" onClick={() => { consumePower(0.05); setWorkIndex(index); setPostIndex(null); }}>
+                      <button type="button" onClick={() => { drainComputer(0.05); setWorkIndex(index); setPostIndex(null); }}>
                         <span>{pad(index + 1)}</span><strong>{item.title}</strong><em>{item.year}</em>
                       </button>
                     </li>
@@ -1042,7 +1069,7 @@ export default function RoomDesktop({
                 <ul className="room-works room-works-btn">
                   {posts.map((item, index) => (
                     <li key={`${item.title}-${index}`}>
-                      <button type="button" onClick={() => { consumePower(0.05); setPostIndex(index); setWorkIndex(null); }}>
+                      <button type="button" onClick={() => { drainComputer(0.05); setPostIndex(index); setWorkIndex(null); }}>
                         <span>{pad(index + 1)}</span><strong>{item.title}</strong><em>{item.date.slice(0, 7)}</em>
                       </button>
                     </li>
@@ -1063,7 +1090,7 @@ export default function RoomDesktop({
   const fileName = editorMode === 'html' ? 'index.html' : 'robot.js';
   const codeLines = editorCode.split('\n');
   const clearEditor = () => {
-    consumePower(0.1);
+    drainComputer(0.1);
     setRobotOutput('');
     setPreviewHtml(DEFAULT_HTML);
     if (editorMode === 'html') setHtmlCode(DEFAULT_HTML);
@@ -1290,7 +1317,7 @@ export default function RoomDesktop({
       notify(t.lowPower);
       return;
     }
-    if (!musicOn) consumePower(0.3);
+    if (!musicOn) drainComputer(0.3);
     playMusic(index);
   };
 
@@ -1380,7 +1407,7 @@ export default function RoomDesktop({
     setBrowserTab(tab);
     setWorkIndex(null);
     setPostIndex(null);
-    consumePower(0.04);
+    drainComputer(0.04);
     openApp('browser');
   };
   const explorerBody = (
@@ -1392,7 +1419,7 @@ export default function RoomDesktop({
             key={folder}
             type="button"
             className={explorerFolder === folder ? 'on' : ''}
-            onClick={() => { consumePower(0.02); setExplorerFolder(folder); }}
+            onClick={() => { drainComputer(0.02); setExplorerFolder(folder); }}
           >
             <i className={`folder-glyph ${folder}`}>{folder === 'music' ? '♪' : folder === 'recycle' ? '▤' : folder === 'log' ? '≡' : folder === 'archive' ? '▣' : '⌂'}</i>
             <span>{folderLabels[folder]}</span>
@@ -1456,7 +1483,7 @@ export default function RoomDesktop({
                 onClose();
                 window.dispatchEvent(new CustomEvent('luma:chat-open', { detail: { persona: 'robot' } }));
               } else {
-                consumePower(0.04);
+                drainComputer(0.04);
                 notify(t.appMissing);
               }
             }}
@@ -1610,14 +1637,14 @@ export default function RoomDesktop({
         if (command.action === 'select') {
           const index = Math.max(0, Math.floor(Number(command.track ?? 1) - 1));
           if (index >= tracks.length) { notify(t.musicEmpty); break; }
-          consumePower(0.2);
+          drainComputer(0.2);
           playMusic(index);
           break;
         }
         // play / toggle
         if (musicOn) { pauseMusic(); break; }
         if (!currentTrack) { notify(t.musicEmpty); break; }
-        consumePower(0.3);
+        drainComputer(0.3);
         playMusic();
         break;
       }
@@ -1638,7 +1665,7 @@ export default function RoomDesktop({
           setPreviewHtml(code);
           notify(t.pcRanPage);
         }
-        consumePower(0.8);
+        drainComputer(0.8);
         openApp('editor');
         break;
       }
@@ -1730,23 +1757,31 @@ export default function RoomDesktop({
         <div className="win-quick">
           <div className="quick-toggles">
             {([
-              ['airplane', t.airplane, !quickToggles.airplane],
+              ['airplane', t.airplane, link.airplane],
               ['powerSave', t.powerSave, quickToggles.powerSave],
-              ['bluetooth', t.bluetooth, quickToggles.bluetooth],
+              // 飞行模式一开，蓝牙跟着断
+              ['bluetooth', t.bluetooth, link.bluetooth && !link.airplane],
               ['project', t.project, false],
-            ] as Array<[keyof typeof quickToggles | 'project', string, boolean]>).map(([key, label, on]) => (
+            ] as Array<[string, string, boolean]>).map(([key, label, on]) => (
               <button
                 key={key}
                 type="button"
                 className={on ? 'on' : ''}
                 onClick={() => {
                   if (key === 'project') { notify(t.allSettings); return; }
-                  setQuickToggles((prev) => ({ ...prev, [key]: !prev[key] }));
+                  if (key === 'airplane') { setAirplane(!link.airplane); return; }
+                  if (key === 'bluetooth') { setBluetooth(!link.bluetooth); return; }
+                  setQuickToggles((prev) => ({ ...prev, powerSave: !prev.powerSave }));
                 }}
               >
                 <i />{label}
               </button>
             ))}
+          </div>
+          {/* P-9 是通过蓝牙连过来的，链路状态放在这里，断了自己能看见 */}
+          <div className={`quick-link${linked ? ' on' : ''}`}>
+            <span className="quick-link-dot" />
+            <span>{linked ? t.linkOn : t.linkOff}</span>
           </div>
           <div className="quick-sliders">
             <label>
@@ -1759,7 +1794,7 @@ export default function RoomDesktop({
             </label>
           </div>
           <div className="quick-foot">
-            <span><TrayGlyph type="power" />{Math.round(roomState.power)}%</span>
+            <span className={computerPower <= 15 ? 'low' : ''}><TrayGlyph type="power" />{Math.round(computerPower)}%</span>
             <button type="button" onClick={() => notify(t.allSettings)}>{t.allSettings}</button>
           </div>
         </div>
@@ -1835,7 +1870,7 @@ export default function RoomDesktop({
         <div className="win-tray">
           <button type="button" className="win-tray-icon" aria-label={t.wifi} onClick={() => setTrayPanel((panel) => panel === 'quick' ? null : 'quick')}><TrayGlyph type="wifi" /></button>
           <button type="button" className="win-tray-icon" aria-label={t.volume} onClick={() => setTrayPanel((panel) => panel === 'quick' ? null : 'quick')}><TrayGlyph type="volume" /></button>
-          <span className="win-tray-power"><TrayGlyph type="power" />{Math.round(roomState.power)}%</span>
+          <span className={`win-tray-power${computerPower <= 15 ? ' low' : ''}`} title={t.pcBattery}><TrayGlyph type="power" />{Math.round(computerPower)}%</span>
           <button type="button" className="win-tray-clock" onClick={() => setTrayPanel((panel) => panel === 'quick' ? null : 'quick')}>
             <span>{clock.time}</span><small>{clock.key}</small>
           </button>

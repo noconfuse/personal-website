@@ -34,7 +34,7 @@ export type RoomCopy = {
     robotConfirm: string; confirm: string; cancel: string;
   };
   hover: string;
-  labels: Record<HotspotId, string> & { computerDead: string; robotDead: string };
+  labels: Record<HotspotId, string> & { computerDead: string; robotDead: string; noBluetooth: string; musicEmpty: string };
   /** 设备跑不动 WebGL 时退成的纯文字页 */
   fallback: { title: string; body: string };
   panels: {
@@ -107,6 +107,8 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
     labels: {
       computer: '还在运行的电脑',
       computerDead: '没电的电脑',
+      noBluetooth: '蓝牙断了，P-9 够不到那台电脑。',
+      musicEmpty: '那台机器里没有可放的音频。',
       robot: '埋在废铁里的陪护机',
       robotDead: '停了的陪护机',
       robotSwitch: '陪护机开关',
@@ -143,7 +145,7 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
         empty: '档案已经读不出来了。',
         codeTitle: 'ROBOT CONTROL · JS',
         codeIntro: '写几行代码，直接让屋里那台陪护机动起来。改完按运行。',
-        codeHint: '可用：robot.say(话) · robot.turn(度) · robot.wave() · robot.setCore(颜色) · robot.reset() · room.light(倍率) · room.flicker() · log(内容)',
+        codeHint: '可用：robot.say(话) · robot.turn(度) · robot.wave() · robot.dance(动作, 秒) · robot.setCore(颜色) · robot.reset() · room.light(倍率) · room.flicker() · log(内容)',
         run: '运行',
         clear: '清空输出',
         output: '输出',
@@ -329,6 +331,8 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
     labels: {
       computer: 'A computer still running',
       computerDead: 'A computer with no power',
+      noBluetooth: 'Bluetooth is down — P-9 cannot reach that computer.',
+      musicEmpty: 'There is no audio on that machine.',
       robot: 'A caretaker unit buried in scrap',
       robotDead: 'A caretaker unit, powered down',
       robotSwitch: 'Caretaker switch',
@@ -365,7 +369,7 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
         empty: 'The archive is no longer readable.',
         codeTitle: 'ROBOT CONTROL · JS',
         codeIntro: 'Write a few lines and make the caretaker unit in the room actually move. Hit run when you are ready.',
-        codeHint: 'Available: robot.say(text) · robot.turn(deg) · robot.wave() · robot.setCore(color) · robot.reset() · room.light(level) · room.flicker() · log(text)',
+        codeHint: 'Available: robot.say(text) · robot.turn(deg) · robot.wave() · robot.dance(pattern, sec) · robot.setCore(color) · robot.reset() · room.light(level) · room.flicker() · log(text)',
         run: 'Run',
         clear: 'Clear output',
         output: 'OUTPUT',

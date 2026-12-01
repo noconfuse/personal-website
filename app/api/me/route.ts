@@ -121,6 +121,8 @@ function sanitizeRoomContext(input: unknown): RoomContext | undefined {
     track: typeof pcInput.track === 'string' ? pcInput.track.slice(0, 80) : undefined,
     artist: typeof pcInput.artist === 'string' ? pcInput.artist.slice(0, 60) : undefined,
     tracks: Math.min(999, Math.max(0, Math.floor(Number(pcInput.tracks) || 0))),
+    battery: clamp(Math.round(Number(pcInput.battery) || 0), 0, 100),
+    link: Boolean(pcInput.link),
   } : undefined;
   return {
     day: typeof data.day === 'string' ? data.day.slice(0, 32) : undefined,
@@ -164,11 +166,17 @@ function roomCommandFor(name: string, argsJson: string): Record<string, unknown>
     return Number.isFinite(value) ? value : fallback;
   };
   const str = (key: string) => (typeof args[key] === 'string' ? (args[key] as string).trim() : '');
+  const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
   switch (name) {
     case 'room_light': return { type: 'room.light', level: num('level', 1) };
     case 'room_flicker': return { type: 'room.flicker' };
     case 'robot_turn': return { type: 'robot.turn', degrees: num('degrees', 0) };
     case 'robot_wave': return { type: 'robot.wave' };
+    case 'robot_dance': {
+      const allowed = ['groove', 'bob', 'spin', 'shimmy', 'bow', 'nod'];
+      const pattern = str('pattern');
+      return { type: 'robot.dance', pattern: allowed.includes(pattern) ? pattern : 'groove', seconds: clamp(num('seconds', 4), 0.6, 30) };
+    }
 
     case 'pc_open_app': {
       const app = str('app');

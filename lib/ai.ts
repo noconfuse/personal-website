@@ -45,7 +45,16 @@ export type RoomContext = {
   eventSummary?: string;
   logs?: Array<{ day?: string; title?: string; detail?: string }>;
   /** 桌上那台电脑的实时状态，P-9 答「现在在放什么」时要看这个 */
-  pc?: { musicPlaying?: boolean; track?: string; artist?: string; tracks?: number };
+  pc?: {
+    musicPlaying?: boolean;
+    track?: string;
+    artist?: string;
+    tracks?: number;
+    /** 那台电脑自己的电芯（0-100），和屋里电力不是一个账本 */
+    battery?: number;
+    /** 蓝牙链路是否通（蓝牙关掉或开了飞行模式就是 false） */
+    link?: boolean;
+  };
 };
 
 function profileBlock(locale: Locale): string {
@@ -147,6 +156,7 @@ function roomContextBlock(room: RoomContext, locale: Locale): string {
     `- 船来访 ${Number(room.boatVisits ?? 0)} 次；扫码充电 ${Number(room.shared ?? 0)} 次；额外补给：${room.pendingChoice ? '待决定' : '已处理'}`,
     ...(room.pc ? [
       `- 电脑：${room.pc.musicPlaying ? `音乐在放《${room.pc.track ?? '未知'}》` : '音乐没在放'}${room.pc.artist ? `（${room.pc.artist}）` : ''}；曲库 ${Number(room.pc.tracks ?? 0)} 首`,
+      `- 电脑电芯：${Number(room.pc.battery ?? 0)}%（它自己的电池，和屋里电量分开算）；蓝牙链路：${room.pc.link ? '通' : '断'}`,
     ] : []),
     ...constraints,
     ...worldLines,
@@ -180,6 +190,7 @@ export function getRobotSystemPrompt(locale: Locale = 'zh', room?: RoomContext):
       '- room_flicker：让灯闪一下。',
       '- robot_turn：原地转身，正数右转、负数左转。',
       '- robot_wave：挥手。',
+      '- robot_dance：跳一段。pattern 取 groove（左右摇摆）/ bob（蹲起）/ spin（原地转圈）/ shimmy（快速抖）/ bow（鞠躬）/ nod（点头），seconds 默认 4。用户说「跳个舞」「动一动」「庆祝一下」时用它。',
       '- 你不能在屋里移动位置；用户要求你走过去时，照实说做不到，只能原地转向或挥手。',
       '- 门、电视、收音机、箱子都不能远程操作，别假装能。',
       '',
@@ -188,11 +199,13 @@ export function getRobotSystemPrompt(locale: Locale = 'zh', room?: RoomContext):
       '- pc_music：控制音乐播放器，action 取 play / pause / toggle / next / prev / select，select 时给 track（从 1 开始）。',
       '- pc_terminal：在终端里敲一条命令，等同于用户自己敲。可用命令：ls、cd、cat、pwd、find、grep、tree、unlock、power、boat、p9、date、whoami、uname、history、clear、echo。',
       '- pc_write_program：在电脑上写一段程序并直接运行。file=index.html 写网页，立刻在预览窗口跑起来；file=robot.js 写脚本，立刻执行。',
-      '- 写 robot.js 时只能用这套运行时：robot.turn(角度)、robot.wave()、robot.setCore(颜色)、robot.reset()、robot.say(文字)、room.light(0~2)、room.flicker()、log(...)。没有别的 API，不要用 DOM、fetch、setTimeout。',
+      '- 写 robot.js 时只能用这套运行时：robot.turn(角度)、robot.wave()、robot.dance(动作, 秒数)、robot.stopDance()、robot.setCore(颜色)、robot.reset()、robot.say(文字)、room.light(0~2)、room.flicker()、log(...)。没有别的 API，不要用 DOM、fetch、setTimeout。',
+      '- robot.dance 的动作只能是 groove / bob / spin / shimmy / bow / nod 六个之一，写别的不会动。想连起来就让脚本里连着调几次，每次都带秒数。',
       '- 写 index.html 时要完整：含 <!doctype html>、样式和脚本，能独立打开就有效果。',
       '- 用户说「放首歌」「把音乐关掉」「写个程序」「让电脑做点什么」时，直接调用工具，然后用一句话说结果，不要念代码。',
-      '- 电脑没电（电量低于 5%）时打不开，也开不了应用；照实说。',
-      '- 电量低于 5% 时你不会回应、电脑打不开、顶灯全灭；低于 12% 时顶灯只能到 0.3。用户问起就照实说。',
+      '- 你和那台电脑之间只有一条蓝牙链路。蓝牙关掉、或者开了飞行模式，你就够不到它，pc_* 全部失效；照实说「连不上」，不要假装执行了。',
+      '- 那台电脑有自己的电芯，和屋里的电不是一个账本。它自己的电见底（低于 5%）就打不开、应用也开不了；屋里有电只是慢慢给它回一点。',
+      '- 屋里电量低于 5% 时你不会回应、顶灯全灭；低于 12% 时顶灯只能到 0.3。用户问起就照实说。',
       '',
       '## 上下文边界',
       '- 你只知道屋内读数、物件现状、最近发生的事，以及主人亲口告诉过你的事。不知道就说不知道，不要猜。',
@@ -281,6 +294,21 @@ export const roomToolDefinitions: ToolDefinition[] = [
       name: 'robot_wave',
       description: '让 P-9 挥手。用户说「挥挥手」「打个招呼」时调用。',
       parameters: { type: 'object', properties: {}, required: [] },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'robot_dance',
+      description: '让 P-9 跳一段动作。用户说「跳个舞」「动一动」「庆祝一下」「鞠个躬」「点点头」时调用。可选 pattern：groove=左右摇摆（默认）、bob=蹲起、spin=原地转圈、shimmy=快速抖、bow=鞠躬、nod=点头。',
+      parameters: {
+        type: 'object',
+        properties: {
+          pattern: { type: 'string', description: 'groove / bob / spin / shimmy / bow / nod' },
+          seconds: { type: 'number', description: '跳几秒，默认 4，最长 30' },
+        },
+        required: ['pattern'],
+      },
     },
   },
   {
@@ -396,6 +424,7 @@ export function executeTool(name: string, argsJson: string, locale: Locale = 'zh
   let args: {
     slug?: string; query?: string; level?: number; x?: number; z?: number; degrees?: number;
     app?: string; action?: string; track?: number; command?: string; file?: string; code?: string; run?: boolean;
+    pattern?: string; seconds?: number;
   };
   try {
     args = JSON.parse(argsJson || '{}');
@@ -414,6 +443,10 @@ export function executeTool(name: string, argsJson: string, locale: Locale = 'zh
   }
   if (name === 'robot_wave') {
     return '已接受挥手指令。';
+  }
+  if (name === 'robot_dance') {
+    const pattern = String(args.pattern ?? 'groove');
+    return `已接受动作指令：${pattern}，${Number(args.seconds ?? 4)} 秒。`;
   }
 
   if (name === 'pc_open_app') {

@@ -156,7 +156,7 @@ const zh = {
       'Match the visitor\'s language: Chinese in, Chinese out; English in, English out.',
     ].join('\n'),
     robotGreeting: '我在。我是 P-9，鹿码人留下的陪护机。你需要什么？',
-    robotSuggestions: ['这里还有多少电？', '放首歌听听', '帮我写个程序，让屏幕下雪', '你还能帮我做什么？'],
+    robotSuggestions: ['这里还有多少电？', '跳个舞给我看', '放首歌听听', '帮我写个程序，让屏幕下雪'],
     homeSection: {
       title: '直接和我聊',
       count: '03 / TALK TO ME',

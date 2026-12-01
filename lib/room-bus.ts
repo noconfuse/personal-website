@@ -26,6 +26,8 @@ export type RoomCommand =
   | { type: 'robot.say'; text: string }
   | { type: 'robot.turn'; degrees: number }
   | { type: 'robot.wave' }
+  /** 跳一段：groove 摇摆 / bob 蹲起 / spin 转圈 / shimmy 抖 / bow 鞠躬 / nod 点头 */
+  | { type: 'robot.dance'; pattern: string; seconds?: number }
   | { type: 'robot.setCore'; color: string }
   | { type: 'robot.reset' }
   | { type: 'room.light'; level: number }

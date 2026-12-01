@@ -8,6 +8,8 @@ import { useSyncExternalStore } from 'react';
 import { CLUE_TEXT } from '@/lib/story-clues';
 import { getRoomDate } from './room-date';
 import { getMusicState } from './music-player';
+import { getComputerPower } from './computer-power';
+import { canReachComputer } from './pc-link';
 
 export type LocalizedText = { zh: string; en: string };
 export type RoomLogKind = 'day' | 'boat' | 'choice' | 'power' | 'robot';
@@ -629,6 +631,8 @@ export function getRoomContext(locale: 'zh' | 'en'): RoomContext {
         track: track?.title,
         artist: track?.artist,
         tracks: music.tracks.length,
+        battery: Math.round(getComputerPower()),
+        link: canReachComputer(),
       };
     })(),
     logs: state.logs.slice(0, 8).map((entry) => ({
