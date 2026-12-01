@@ -7,19 +7,29 @@ import { getSiteConfig, type Locale } from '@/config/site';
 
 export default function AiChatWidget({ locale = 'zh' }: { locale?: Locale }) {
   const [open, setOpen] = useState(false);
+  const [persona, setPersona] = useState<'owner' | 'robot'>('owner');
   const pathname = usePathname();
-  // 首页已有对话区，悬浮窗在首页不出现，避免重复
+  // 首页是 3D 房间：不常驻悬浮按钮，改由房间里的陪护机唤起
   const onHomePage = ['/', '/zh', '/en'].includes(pathname);
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setOpen(false);
     };
+    // 房间里的陪护机通过这个事件唤起对话
+    const openChat = (event: Event) => {
+      // 房间里的陪护机唤起时用 P-9 人格，普通入口仍是站长本人
+      const detail = (event as CustomEvent<{ persona?: string }>).detail;
+      setPersona(detail?.persona === 'robot' ? 'robot' : 'owner');
+      setOpen(true);
+    };
     window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
+    window.addEventListener('luma:chat-open', openChat);
+    return () => {
+      window.removeEventListener('keydown', handler);
+      window.removeEventListener('luma:chat-open', openChat);
+    };
   }, []);
-
-  if (onHomePage) return null;
 
   const config = getSiteConfig(locale);
 
@@ -29,17 +39,30 @@ export default function AiChatWidget({ locale = 'zh' }: { locale?: Locale }) {
       <div className={`chat-fab-wrap${open ? ' open' : ''}`}>
         {open && (
           <div className="chat-fab-panel">
-            <ChatPanel greeting={config.ai.greeting} suggestions={config.ai.suggestions} compact locale={locale} />
+            <ChatPanel
+              key={persona}
+              greeting={persona === 'robot' ? config.ai.robotGreeting : config.ai.greeting}
+              suggestions={persona === 'robot' ? config.ai.robotSuggestions : config.ai.suggestions}
+              persona={persona}
+              compact
+              locale={locale}
+              onClose={() => setOpen(false)}
+            />
           </div>
         )}
-        <button
-          className="chat-fab"
-          type="button"
-          aria-label={locale === 'en' ? 'Chat with LuMaRen' : '和鹿码人聊聊'}
-          onClick={() => setOpen((value) => !value)}
-        >
-          {open ? '×' : <span className="chat-fab-face">∞</span>}
-        </button>
+        {!onHomePage && (
+          <button
+            className="chat-fab"
+            type="button"
+            aria-label={locale === 'en' ? 'Chat with LuMaRen' : '和鹿码人聊聊'}
+            onClick={() => {
+              setPersona('owner');
+              setOpen((value) => !value);
+            }}
+          >
+            {open ? '×' : <span className="chat-fab-face">∞</span>}
+          </button>
+        )}
       </div>
     </>
   );

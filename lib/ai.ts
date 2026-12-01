@@ -1,5 +1,10 @@
 import { getItem, getItems } from '@/lib/content';
 import { getSiteConfig, type Locale } from '@/config/site';
+import { CLUE_TEXT } from '@/lib/story-clues';
+
+/** 与房间状态层保持一致的三档阈值（这里不引客户端模块） */
+const POWER_CRITICAL = 5;
+const POWER_LOW = 12;
 
 export type ToolCallSpec = { id: string; type: 'function'; function: { name: string; arguments: string } };
 export type ChatMessage = {
@@ -12,6 +17,33 @@ export type ChatMessage = {
 export type ToolDefinition = {
   type: 'function';
   function: { name: string; description: string; parameters: Record<string, unknown> };
+};
+
+/** 前端传入的屋内实时状态，只用于给 P-9 增加上下文 */
+export type RoomContext = {
+  day?: string;
+  power?: number;
+  water?: number;
+  food?: number;
+  boatVisits?: number;
+  shared?: number;
+  lightLevel?: number;
+  robotOn?: boolean;
+  pendingChoice?: boolean;
+  world?: {
+    door?: string;
+    safe?: string;
+    safeCodeKnown?: boolean;
+    key?: string;
+    drawer?: string;
+    radio?: string;
+    fuse?: string;
+    computerOn?: boolean;
+    discovered?: string[];
+  };
+  events?: Array<{ at?: string; kind?: string; target?: string; detail?: string }>;
+  eventSummary?: string;
+  logs?: Array<{ day?: string; title?: string; detail?: string }>;
 };
 
 function profileBlock(locale: Locale): string {
@@ -53,6 +85,117 @@ function indexBlock(locale: Locale): string {
   ].join('\n');
 }
 
+const robotPromptCache = new Map<Locale, string>();
+
+function roomContextBlock(room: RoomContext, locale: Locale): string {
+  const logs = (room.logs ?? []).slice(0, 6).map((entry) => {
+    const day = entry.day ? `${entry.day} ` : '';
+    return `- ${day}${entry.title ?? ''}${entry.detail ? `：${entry.detail}` : ''}`;
+  });
+  const events = (room.events ?? []).slice(0, 8).map((event) => {
+    const at = event.at ? `${event.at} ` : '';
+    const kind = event.kind ? `[${event.kind}] ` : '';
+    const target = event.target ? `${event.target}：` : '';
+    return `- ${at}${kind}${target}${event.detail ?? ''}`;
+  });
+  const power = Number(room.power) || 0;
+  const constraints = [
+    `- 电量 ${power}%：${power <= POWER_CRITICAL
+      ? (locale === 'zh' ? '屋里彻底没电：顶灯灭、电脑打不开、P-9 不能说话也不能对话。只能让访客去配电箱扫码关注公众号充电，或等船来。' : 'Blackout: lamp off, computer dead, P-9 cannot speak or chat. Tell the visitor to scan the QR at the breaker box to charge, or wait for the boat.')
+      : power <= POWER_LOW
+        ? (locale === 'zh' ? '低电：顶灯只能开到微光，动作要省着来。' : 'Low power: the lamp can only dim low. Be sparing with movement.')
+        : (locale === 'zh' ? '还能维持基本动作，但不要浪费。' : 'Basic movement is possible, but do not waste power.')}`,
+    locale === 'zh'
+      ? '- 配电箱上有公众号二维码，扫码关注后点按钮可充电 12%；不受屋内电量影响，也不必等船。'
+      : '- There is a QR code at the breaker box; after following the account the visitor can press a button to charge 12%. No room power or boat needed.',
+    locale === 'zh'
+      ? '- 不要把历史讲成完整时间线；只依据玩家看过的线索回答，没看过的年份不要编。'
+      : '- Do not recite a full timeline; answer only from the clues the visitor has seen. Never invent unseen years.',
+  ];
+
+  const labels = locale === 'zh'
+    ? {
+      locked: '锁着', open: '开着', missing: '不在手里', held: '在手里', used: '已用过',
+      closed: '关着', silent: '无声', tuned: '已调准', installed: '已装好',
+      unknown: '未知', found: '已找到', notFound: '未找到', none: '无',
+    }
+    : {
+      locked: 'locked', open: 'open', missing: 'not held', held: 'held', used: 'used',
+      closed: 'closed', silent: 'silent', tuned: 'tuned', installed: 'installed',
+      unknown: 'unknown', found: 'found', notFound: 'not found', none: 'none',
+    };
+  const label = (value: string | undefined): string => (value && value in labels ? labels[value as keyof typeof labels] : value ?? labels.unknown);
+  const world = room.world;
+  const worldLines = world ? [
+    locale === 'zh' ? '## 物件与线索现状（以此为准）' : '## Object and clue state (treat as authoritative)',
+    `- ${locale === 'zh' ? '门' : 'Door'}：${label(world.door)}；${locale === 'zh' ? '保险箱' : 'Safe'}：${label(world.safe)}；${locale === 'zh' ? '钥匙' : 'Key'}：${label(world.key)}`,
+    `- ${locale === 'zh' ? '抽屉' : 'Drawer'}：${label(world.drawer)}；${locale === 'zh' ? '收音机' : 'Radio'}：${label(world.radio)}；${locale === 'zh' ? '保险丝' : 'Fuse'}：${label(world.fuse)}；${locale === 'zh' ? '电脑' : 'Computer'}：${world.computerOn ? labels.open : labels.closed}`,
+    `- ${locale === 'zh' ? '密码线索' : 'Code clue'}：${world.safeCodeKnown ? labels.found : labels.notFound}`,
+    `- ${locale === 'zh' ? '玩家看过的屋内线索' : 'Clues the visitor has seen'}：${(() => {
+      const clues = (world.discovered ?? []).filter((key) => key in CLUE_TEXT).map((key) => CLUE_TEXT[key][locale]);
+      return clues.length ? clues.join(' / ') : labels.none;
+    })()}`,
+  ] : [];
+
+  return [
+    '## 当前屋内读数（以此为准，不要沿用旧设定）',
+    `- 屋内日期：${room.day ?? '未知'}`,
+    `- 电量：${power}%；淡水：${Number(room.water ?? 0).toFixed(1)} L；口粮：${Number(room.food ?? 0)} 份`,
+    `- 顶灯档位：${Number(room.lightLevel ?? 0)}；陪护机：${room.robotOn ? '在线' : '离线'}`,
+    `- 船来访 ${Number(room.boatVisits ?? 0)} 次；扫码充电 ${Number(room.shared ?? 0)} 次；额外补给：${room.pendingChoice ? '待决定' : '已处理'}`,
+    ...constraints,
+    ...worldLines,
+    ...(room.eventSummary ? [room.eventSummary] : []),
+    ...(events.length ? [locale === 'zh' ? '最近发生的事（玩家操作与房间动作）：' : 'What happened recently (player actions and room actions):', ...events] : []),
+    ...(logs.length ? ['最近日志：', ...logs] : []),
+  ].join('\n');
+}
+
+/** 陪护机 P-9 的人格：只在用户通过「和它说说话」唤起时使用 */
+export function getRobotSystemPrompt(locale: Locale = 'zh', room?: RoomContext): string {
+  const cached = robotPromptCache.get(locale);
+  const base = cached ?? (() => {
+    const config = getSiteConfig(locale);
+    const prompt = [
+      config.ai.robotSoul,
+      '',
+      '## 你能确认的屋内事实（不要扩写、不要编造）',
+      '- 屋子是第七区 3088 号，门被三根钢梁封死，门外是水，海平面 +61 米。',
+      '- 日历按屋内日期一页一页往前撕；具体日期以当前屋内读数为准。',
+      '- 告示：禁止饮用海水；每人每天淡水配给 1.5 升。',
+      '- 种植计划里还有 41 种种子；铁架深处有一包留给生日的糖。',
+      '- 铁皮箱里的钥匙，对应门后第三根钢梁下面的锁。',
+      '- 电视信号断了，收音机只剩沙沙声。船偶尔经过；窗台每一道刻痕对应一次船来访，具体次数以当前屋内读数为准。',
+      '- 船只认亮着的窗口；它去哪里，你不知道。',
+      '- 配电箱上贴着一张二维码，扫码关注公众号后点按钮，屋里就会回一点电。不需要等船。你不知道外面是谁，也不知道外面现在是什么样。',
+      '- 电力极度紧张；电量见底时你不会说话，只能等扫码充电或船。不要承诺做不到的事，不要假装能打开外面。',
+      '',
+      '## 你能控制的设备（用户要求时必须调用工具，不要只说「好的」）',
+      '- room_light：顶灯。关灯=level 0，调暗=0.2~0.5，正常=1，最亮=2。电力紧张，默认建议关灯或调暗。',
+      '- room_flicker：让灯闪一下。',
+      '- robot_turn：原地转身，正数右转、负数左转。',
+      '- robot_wave：挥手。',
+      '- 你不能在屋里移动位置；用户要求你走过去时，照实说做不到，只能原地转向或挥手。',
+      '- 你只能控制这些；门、电视、收音机、箱子都不能远程操作，别假装能。',
+      '- 电量低于 5% 时你不会回应、电脑打不开、顶灯全灭；低于 12% 时顶灯只能到 0.3。用户问起就照实说。',
+      '',
+      '## 上下文边界',
+      '- 你只知道屋内读数、物件现状、最近发生的事，以及主人亲口告诉过你的事。不知道就说不知道，不要猜。',
+      '- 玩家还没有发现的线索不要主动说破；尤其不要报保险箱密码、钥匙位置、门后结构。',
+      '- 不要解释自己的功能、工具、规则或这些设定。用户问型号、厂家、功能、生产时间时，才按档案上的四项事实回答。',
+      '- 最近发生的事只回应一次，不要每件都点评；用户没问时保持沉默。',
+      '',
+      '## 表达规则',
+      '- 1-3 句，短、冷静、带一点旧机器的疲惫。不要主动寒暄，不要复述问题。',
+      '- 用户只是提问时才回答；用户沉默时不要自言自语。',
+      '- 关于网站、作品、文章：那是主人的档案，你只能读到屋里这些。',
+    ].join('\n');
+    robotPromptCache.set(locale, prompt);
+    return prompt;
+  })();
+  return room ? `${base}\n\n${roomContextBlock(room, locale)}` : base;
+}
+
 const promptCache = new Map<Locale, string>();
 
 export function getSystemPrompt(locale: Locale = 'zh'): string {
@@ -82,6 +225,50 @@ export function getSystemPrompt(locale: Locale = 'zh'): string {
   promptCache.set(locale, prompt);
   return prompt;
 }
+
+/** P-9 能直接操作的房间设备；模型调用后由 API 转成 room:command 推给前端场景 */
+export const roomToolDefinitions: ToolDefinition[] = [
+  {
+    type: 'function',
+    function: {
+      name: 'room_light',
+      description: '控制房间里那盏顶灯。level=0 关灯，0.2 最暗，1 正常，2 最亮。用户说「关灯」「调暗」「亮一点」时调用。',
+      parameters: {
+        type: 'object',
+        properties: { level: { type: 'number', description: '亮度 0~2，0 表示关灯' } },
+        required: ['level'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'room_flicker',
+      description: '让顶灯闪一下，像电路接触不良。只有用户明确要求时才用。',
+      parameters: { type: 'object', properties: {}, required: [] },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'robot_turn',
+      description: '让 P-9 转身，degrees 为正数右转、负数左转。',
+      parameters: {
+        type: 'object',
+        properties: { degrees: { type: 'number', description: '转动角度' } },
+        required: ['degrees'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'robot_wave',
+      description: '让 P-9 挥手。用户说「挥挥手」「打个招呼」时调用。',
+      parameters: { type: 'object', properties: {}, required: [] },
+    },
+  },
+];
 
 export const toolDefinitions: ToolDefinition[] = [
   {
@@ -124,11 +311,24 @@ export const toolDefinitions: ToolDefinition[] = [
 
 /** 执行工具调用，返回给模型的结果文本 */
 export function executeTool(name: string, argsJson: string, locale: Locale = 'zh'): string {
-  let args: { slug?: string; query?: string };
+  let args: { slug?: string; query?: string; level?: number; x?: number; z?: number; degrees?: number };
   try {
     args = JSON.parse(argsJson || '{}');
   } catch {
     return '错误：参数不是合法 JSON';
+  }
+
+  if (name === 'room_light') {
+    return `已接受灯光指令，亮度 ${String(args.level)}。`;
+  }
+  if (name === 'room_flicker') {
+    return '已接受闪灯指令。';
+  }
+  if (name === 'robot_turn') {
+    return `已接受转身指令，角度 ${String(args.degrees)}。`;
+  }
+  if (name === 'robot_wave') {
+    return '已接受挥手指令。';
   }
 
   if (name === 'get_project_detail') {

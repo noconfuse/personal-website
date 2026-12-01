@@ -1,0 +1,627 @@
+'use client';
+
+/**
+ * 屋内生存状态：电力、淡水、口粮、船日志。
+ * 单一客户端状态源，localStorage 持久化；房间 HUD、电脑日志、P-9 对话上下文都读它。
+ */
+import { useSyncExternalStore } from 'react';
+import { CLUE_TEXT } from '@/lib/story-clues';
+import { getRoomDate } from './room-date';
+
+export type LocalizedText = { zh: string; en: string };
+export type RoomLogKind = 'day' | 'boat' | 'choice' | 'power' | 'robot';
+
+export type RoomWorld = {
+  door: 'locked' | 'open';
+  safe: 'locked' | 'open';
+  safeCodeKnown: boolean;
+  key: 'missing' | 'held' | 'used';
+  drawer: 'closed' | 'open';
+  radio: 'silent' | 'tuned';
+  fuse: 'missing' | 'held' | 'installed';
+  computerOn: boolean;
+  discovered: string[];
+};
+
+export type RoomEventKind = 'inspect' | 'interact' | 'attempt' | 'discover' | 'system' | 'control';
+export type RoomEvent = {
+  id: string;
+  at: string;
+  kind: RoomEventKind;
+  target: string;
+  detail: LocalizedText;
+};
+
+export type RoomLogEntry = {
+  id: string;
+  day: string;
+  kind: RoomLogKind;
+  title: LocalizedText;
+  detail: LocalizedText;
+};
+
+export type BoatChoice = 'keep' | 'chargeRoom' | 'chargeRobot';
+
+export type RoomState = {
+  version: 1;
+  /** 最近一次结算过的屋内日期 */
+  lastDay: string;
+  /** 电量百分比 0~100 */
+  power: number;
+  /** 淡水，升 */
+  water: number;
+  /** 口粮，份 */
+  food: number;
+  /** 船来过多少次 */
+  boatVisits: number;
+  /** 分给邻居多少次 */
+  shared: number;
+  /** 距离下一次船还有几天 */
+  daysSinceBoat: number;
+  /** 顶灯当前档位，0~2 */
+  lightLevel: number;
+  /** 陪护机是否开机 */
+  robotOn: boolean;
+  /** 船带来的那份额外补给还没决定怎么处理 */
+  pendingChoice: { day: string } | null;
+  /** 最近一次发出信号的屋内日期；同一天不重复回电 */
+  lastSignalDay: string;
+  /** 物件与线索状态：门、保险箱、钥匙、抽屉、收音机等 */
+  world: RoomWorld;
+  /** 最近的关键操作事件，给 P-9 判断玩家刚刚做了什么 */
+  events: RoomEvent[];
+  logs: RoomLogEntry[];
+};
+
+const STORAGE_KEY = 'luma.room.state.v1';
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** 低于这个值：顶灯只能开到微光 */
+export const POWER_LOW = 12;
+/** 低于这个值：机器人不动、不说，灯全灭 */
+export const POWER_CRITICAL = 5;
+const MAX_LOGS = 40;
+const MAX_EVENTS = 12;
+/** 窗台内侧的刻痕数量：一道一次船来访 */
+export const INITIAL_BOAT_VISITS = 47;
+
+function clamp(value: number, min: number, max: number): number {
+  return value < min ? min : value > max ? max : value;
+}
+
+function round(value: number, digits = 2): number {
+  const factor = 10 ** digits;
+  return Math.round(value * factor) / factor;
+}
+
+function dayNumber(key: string): number {
+  const parts = key.split('-').map(Number);
+  if (parts.length !== 3 || parts.some((value) => !Number.isFinite(value))) return NaN;
+  return Math.floor(Date.UTC(parts[0], parts[1] - 1, parts[2]) / DAY_MS);
+}
+
+function keyFromDayNumber(value: number): string {
+  const date = new Date(value * DAY_MS);
+  return [
+    date.getUTCFullYear(),
+    String(date.getUTCMonth() + 1).padStart(2, '0'),
+    String(date.getUTCDate()).padStart(2, '0'),
+  ].join('-');
+}
+
+function log(
+  day: string,
+  kind: RoomLogKind,
+  title: LocalizedText,
+  detail: LocalizedText,
+): RoomLogEntry {
+  return {
+    id: `${day}-${kind}-${Math.random().toString(36).slice(2, 8)}`,
+    day,
+    kind,
+    title,
+    detail,
+  };
+}
+
+function prependLog(logs: RoomLogEntry[], entry: RoomLogEntry): RoomLogEntry[] {
+  return [entry, ...logs].slice(0, MAX_LOGS);
+}
+
+function createInitialWorld(): RoomWorld {
+  return {
+    door: 'locked',
+    safe: 'locked',
+    safeCodeKnown: false,
+    key: 'missing',
+    drawer: 'closed',
+    radio: 'silent',
+    fuse: 'missing',
+    computerOn: false,
+    discovered: [],
+  };
+}
+
+function prependEvent(events: RoomEvent[], entry: RoomEvent): RoomEvent[] {
+  return [entry, ...events].slice(0, MAX_EVENTS);
+}
+
+function createInitialState(): RoomState {
+  const today = getRoomDate();
+  return {
+    version: 1,
+    lastDay: today.key,
+    power: 41,
+    water: 18,
+    food: 12,
+    // 从窗台刻痕起算，不在日志里另造一个数字
+    boatVisits: INITIAL_BOAT_VISITS,
+    shared: 2,
+    // 让下一次翻日就能见到船；屋里的故事从「船刚走」开始
+    daysSinceBoat: 0,
+    lightLevel: 1,
+    robotOn: false,
+    pendingChoice: { day: today.key },
+    lastSignalDay: '',
+    world: createInitialWorld(),
+    events: [],
+    logs: [
+      log(
+        today.key,
+        'boat',
+        { zh: '船来过', en: 'The boat came' },
+        {
+          zh: `补给搬进屋了：淡水、口粮，还有一小块电池。窗台刻痕已经到 ${INITIAL_BOAT_VISITS} 道；多出来的那一份，还没决定怎么处理。`,
+          en: `Supplies are inside: water, rations and a small cell. The sill has ${INITIAL_BOAT_VISITS} scratches now; the extra share is still waiting for a decision.`,
+        },
+      ),
+      log(
+        today.key,
+        'day',
+        { zh: '配给簿启用', en: 'Ration book opened' },
+        {
+          zh: '从今天起，屋里每天记一次账。日历撕一页，水少一升半，口粮少一份。',
+          en: 'From today the room keeps an account. One page torn, 1.5 L of water gone, one ration gone.',
+        },
+      ),
+    ],
+  };
+}
+
+function pickEnum<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
+  return allowed.includes(value as T) ? value as T : fallback;
+}
+
+function normalizeWorld(input: unknown): RoomWorld {
+  const base = createInitialWorld();
+  if (!input || typeof input !== 'object') return base;
+  const data = input as Partial<RoomWorld>;
+  return {
+    door: pickEnum(data.door, ['locked', 'open'] as const, base.door),
+    safe: pickEnum(data.safe, ['locked', 'open'] as const, base.safe),
+    safeCodeKnown: Boolean(data.safeCodeKnown),
+    key: pickEnum(data.key, ['missing', 'held', 'used'] as const, base.key),
+    drawer: pickEnum(data.drawer, ['closed', 'open'] as const, base.drawer),
+    radio: pickEnum(data.radio, ['silent', 'tuned'] as const, base.radio),
+    fuse: pickEnum(data.fuse, ['missing', 'held', 'installed'] as const, base.fuse),
+    computerOn: Boolean(data.computerOn),
+    discovered: Array.isArray(data.discovered)
+      ? data.discovered.filter((item): item is string => typeof item === 'string').slice(0, 40)
+      : [],
+  };
+}
+
+function normalizeEvents(input: unknown): RoomEvent[] {
+  if (!Array.isArray(input)) return [];
+  const kinds: RoomEventKind[] = ['inspect', 'interact', 'attempt', 'discover', 'system', 'control'];
+  return input.slice(0, MAX_EVENTS).map((item, index) => {
+    if (!item || typeof item !== 'object') return null;
+    const data = item as Partial<RoomEvent>;
+    const detail = data.detail as Partial<LocalizedText> | undefined;
+    if (typeof data.target !== 'string' || !detail || typeof detail.zh !== 'string' || typeof detail.en !== 'string') return null;
+    return {
+      id: typeof data.id === 'string' ? data.id : `event-${index}`,
+      at: typeof data.at === 'string' ? data.at : getRoomDate().key,
+      kind: pickEnum(data.kind, kinds, 'inspect'),
+      target: data.target,
+      detail: { zh: detail.zh, en: detail.en },
+    };
+  }).filter((item): item is RoomEvent => Boolean(item));
+}
+
+function normalize(input: unknown): RoomState | null {
+  if (!input || typeof input !== 'object') return null;
+  const data = input as Partial<RoomState>;
+  if (data.version !== 1 || typeof data.lastDay !== 'string') return null;
+  const today = getRoomDate();
+  return {
+    version: 1,
+    lastDay: data.lastDay,
+    power: clamp(Number(data.power) || 0, 0, 100),
+    water: clamp(Number(data.water) || 0, 0, 999),
+    food: clamp(Number(data.food) || 0, 0, 999),
+    // 旧存档里起算值曾写成 7，这里统一抬到窗台刻痕的 47
+    boatVisits: Math.max(INITIAL_BOAT_VISITS, Math.floor(Number(data.boatVisits) || 0)),
+    shared: Math.max(0, Math.floor(Number(data.shared) || 0)),
+    daysSinceBoat: clamp(Math.floor(Number(data.daysSinceBoat) || 0), 0, 2),
+    lightLevel: clamp(Number(data.lightLevel) || 0, 0, 2),
+    robotOn: Boolean(data.robotOn),
+    pendingChoice: data.pendingChoice && typeof data.pendingChoice.day === 'string' ? { day: data.pendingChoice.day } : null,
+    lastSignalDay: typeof (data as { lastSignalDay?: unknown }).lastSignalDay === 'string'
+      ? (data as { lastSignalDay: string }).lastSignalDay : '',
+    world: normalizeWorld((data as { world?: unknown }).world),
+    events: normalizeEvents((data as { events?: unknown }).events),
+    logs: Array.isArray(data.logs) ? data.logs.slice(0, MAX_LOGS) : [
+      log(today.key, 'day', { zh: '账本重新打开', en: 'The ledger is open again' }, { zh: '旧记录没能读出来。', en: 'The old entries could not be read.' }),
+    ],
+  };
+}
+
+const serverSnapshot = createInitialState();
+let snapshot: RoomState = serverSnapshot;
+let loaded = false;
+const listeners = new Set<() => void>();
+
+function commit(next: RoomState): void {
+  snapshot = next;
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // 隐私模式或存储写满：状态只保留在当前页，不影响房间继续运行
+  }
+  listeners.forEach((listener) => listener());
+  window.dispatchEvent(new CustomEvent('room:state', { detail: next }));
+}
+
+/** 页面挂载后调用一次；重复调用不会重复结算 */
+export function initRoomState(): void {
+  if (typeof window === 'undefined' || loaded) return;
+  loaded = true;
+  let stored: RoomState | null = null;
+  try {
+    stored = normalize(JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? 'null'));
+  } catch {
+    stored = null;
+  }
+  snapshot = stored ?? createInitialState();
+  syncRoomDay();
+  listeners.forEach((listener) => listener());
+  window.dispatchEvent(new CustomEvent('room:state', { detail: snapshot }));
+}
+
+export function subscribeRoomState(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function getRoomState(): RoomState {
+  return snapshot;
+}
+
+export function useRoomState(): RoomState {
+  return useSyncExternalStore(subscribeRoomState, getRoomState, () => serverSnapshot);
+}
+
+/** 跨过屋内日期时结算消耗和船期；一次最多补 30 天，防止长期不进屋后日志爆炸 */
+export function syncRoomDay(now: Date = new Date()): void {
+  const date = getRoomDate(now);
+  const state = snapshot;
+  if (!loaded || state.lastDay === date.key) return;
+
+  const from = dayNumber(state.lastDay);
+  const to = dayNumber(date.key);
+  if (!Number.isFinite(from) || to <= from) {
+    commit({ ...state, lastDay: date.key });
+    return;
+  }
+
+  let next = state;
+  const count = Math.min(to - from, 30);
+  for (let i = 1; i <= count; i += 1) {
+    next = advanceOneDay(next, keyFromDayNumber(from + i));
+  }
+  next = { ...next, lastDay: date.key };
+  if (to - from > 30) {
+    next.logs = prependLog(next.logs, log(
+      date.key,
+      'day',
+      { zh: '断了很多天', en: 'Many days missing' },
+      { zh: '只补记了最近 30 天的账。更早的日子，账本上没有位置了。', en: 'Only the last 30 days could be settled. The earlier pages are gone.' },
+    ));
+  }
+  commit(next);
+}
+
+function advanceOneDay(state: RoomState, day: string): RoomState {
+  const drain = round(1.2 + (state.lightLevel > 0 ? state.lightLevel * 0.4 : 0) + (state.robotOn ? 1.4 : 0));
+  let next: RoomState = {
+    ...state,
+    water: round(Math.max(0, state.water - 1.5)),
+    food: Math.max(0, state.food - 1),
+    power: round(Math.max(0, state.power - drain)),
+    daysSinceBoat: state.daysSinceBoat + 1,
+    logs: prependLog(state.logs, log(
+      day,
+      'day',
+      { zh: '又过一天', en: 'Another day' },
+      {
+        zh: `主人消耗淡水 1.5L、口粮 1 份；待机与照明耗电 ${drain}%。`,
+        en: `Fresh water -1.5 L, rations -1; standby and lighting used ${drain}% power.`,
+      },
+    )),
+  };
+
+  if (next.daysSinceBoat >= 3) {
+    next = {
+      ...next,
+      water: round(next.water + 4.5),
+      food: next.food + 3,
+      power: round(Math.min(100, next.power + 6)),
+      boatVisits: next.boatVisits + 1,
+      daysSinceBoat: 0,
+      pendingChoice: { day },
+      logs: prependLog(next.logs, log(
+        day,
+        'boat',
+        { zh: '船来过', en: 'The boat came' },
+        {
+          zh: '补给 +4.5L 淡水、+3 份口粮、+6% 电量。还有一份额外补给，等一个人来决定。',
+          en: 'Supplies: +4.5 L water, +3 rations, +6% power. One extra share is waiting for a decision.',
+        },
+      )),
+    };
+    if (next.boatVisits === INITIAL_BOAT_VISITS + 1) {
+      next = {
+        ...next,
+        logs: prependLog(next.logs, log(
+          day,
+          'boat',
+          { zh: '第 48 次船', en: 'The 48th boat' },
+          {
+            zh: '天台上没有人。P-9 还是把灯亮着。',
+            en: 'There was no one on the roof. P-9 kept the light on.',
+          },
+        )),
+      };
+    }
+  }
+  return next;
+}
+
+/** 断电（≤5%）：P-9 与电脑都停机，只保留不依赖屋内电的信号通道 */
+export function canOperateRobot(): boolean {
+  return snapshot.power > POWER_CRITICAL;
+}
+
+export function canUseComputer(): boolean {
+  return snapshot.power > POWER_CRITICAL;
+}
+
+/** 每次成功发出信号都回电；信号走真实世界，不受屋内电量影响 */
+export function recordSignal(): void {
+  if (!loaded) return;
+  const day = getRoomDate().key;
+  const state = snapshot;
+  commit({
+    ...state,
+    lastSignalDay: day,
+    shared: state.shared + 1,
+    power: round(Math.min(100, state.power + 12)),
+    logs: prependLog(state.logs, log(
+      day,
+      'choice',
+      { zh: '信号发出', en: 'Signal sent' },
+      { zh: '链接发去了真实世界。配电箱回电 12%。', en: 'The link went out to the real world. The breaker returned 12% power.' },
+    )),
+  });
+}
+
+export function maxLightLevel(): number {
+  if (snapshot.power <= POWER_CRITICAL) return 0;
+  if (snapshot.power <= POWER_LOW) return 0.3;
+  return 2;
+}
+
+export function isLowPower(): boolean {
+  return snapshot.power <= POWER_LOW;
+}
+
+/** 每次明确动作都扣一点电；低电量时顺手把灯压回可用档位 */
+export function consumePower(amount: number, reason?: LocalizedText): void {
+  const value = Number(amount);
+  if (!loaded || !Number.isFinite(value) || value <= 0) return;
+  let next: RoomState = {
+    ...snapshot,
+    power: round(Math.max(0, snapshot.power - value)),
+    lightLevel: round(Math.min(snapshot.lightLevel, maxLightLevel())),
+  };
+  if (reason && value >= 1) {
+    next.logs = prependLog(next.logs, log(
+      getRoomDate().key,
+      'power',
+      { zh: '电力记录', en: 'Power note' },
+      {
+        zh: `${reason.zh}：耗电 ${round(value)}%。`,
+        en: `${reason.en}: ${round(value)}% power used.`,
+      },
+    ));
+  }
+  commit(next);
+}
+
+/** 每 30 秒一次的待机耗电；不写日志，避免把补给记录冲掉 */
+export function tickPowerUsage(): void {
+  if (!loaded) return;
+  const state = snapshot;
+  const idle = 0.04 + state.lightLevel * 0.05 + (state.robotOn ? 0.08 : 0);
+  const clampedLight = Math.min(state.lightLevel, maxLightLevel());
+  const next = {
+    ...state,
+    power: round(Math.max(0, state.power - idle)),
+    lightLevel: round(clampedLight),
+  };
+  commit(next);
+}
+
+export function setLightLevel(level: number): void {
+  if (!loaded) return;
+  const value = round(clamp(Number(level) || 0, 0, maxLightLevel()));
+  const changed = Math.abs(value - snapshot.lightLevel) > 0.001;
+  commit({ ...snapshot, lightLevel: value });
+  if (changed) consumePower(0.25 + value * 0.2);
+}
+
+export function setRobotOnline(on: boolean): void {
+  if (!loaded) return;
+  commit({ ...snapshot, robotOn: Boolean(on) });
+  if (on) consumePower(1.2);
+}
+
+/** 更新物件/线索状态；只改传入的字段 */
+export function setWorldState(patch: Partial<RoomWorld>): void {
+  if (!loaded) return;
+  commit({ ...snapshot, world: { ...snapshot.world, ...patch } });
+}
+
+/** 记录一次关键操作，P-9 会把它当作“刚刚发生的事” */
+export function recordRoomEvent(kind: RoomEventKind, target: string, detail: LocalizedText): void {
+  if (!loaded) return;
+  const entry: RoomEvent = {
+    id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+    at: getRoomDate().key,
+    kind,
+    target,
+    detail,
+  };
+  commit({ ...snapshot, events: prependEvent(snapshot.events, entry) });
+}
+
+/** 首次发现某条线索时记账；重复查看不会刷屏 */
+export function markDiscovered(key: string, detail?: LocalizedText): void {
+  if (!loaded || snapshot.world.discovered.includes(key)) return;
+  const world = { ...snapshot.world, discovered: [...snapshot.world.discovered, key].slice(0, 40) };
+  const resolved = detail ?? CLUE_TEXT[key] ?? { zh: key, en: key };
+  const entry: RoomEvent = {
+    id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+    at: getRoomDate().key,
+    kind: 'discover',
+    target: key,
+    detail: resolved,
+  };
+  commit({ ...snapshot, world, events: prependEvent(snapshot.events, entry) });
+}
+
+/** 船留下的额外补给：留给自己 / 给房屋充电 / 给 P-9 充电（分享走独立信号） */
+export function applyBoatChoice(choice: BoatChoice): void {
+  const pending = snapshot.pendingChoice;
+  if (!loaded || !pending) return;
+  const state = snapshot;
+  const pendingDay = pending.day;
+  let next: RoomState = { ...state, pendingChoice: null, logs: state.logs.slice() };
+  if (choice === 'keep') {
+    next.water = round(next.water + 1.5);
+    next.food = next.food + 1;
+    next.logs = prependLog(next.logs, log(
+      pendingDay,
+      'choice',
+      { zh: '留给自己', en: 'Kept for us' },
+      { zh: '多出来的淡水 1.5L 和 1 份口粮，进了屋里的柜子。', en: 'The extra 1.5 L of water and one ration went into the cupboard.' },
+    ));
+  } else if (choice === 'chargeRoom') {
+    next.power = round(Math.min(100, next.power + 24));
+    next.logs = prependLog(next.logs, log(
+      pendingDay,
+      'choice',
+      { zh: '给房屋充电', en: 'Charged the room' },
+      { zh: '备用电池接进屋里的配电箱。电量 +24%，顶灯和电脑还能再撑几天。', en: 'The spare cell went into the room’s distribution box. Power +24%; the lamp and computer can hold out a few more days.' },
+    ));
+  } else {
+    next.power = round(Math.min(100, next.power + 18));
+    next.logs = prependLog(next.logs, log(
+      pendingDay,
+      'choice',
+      { zh: '给 P-9 充电', en: 'Charged P-9' },
+      { zh: '电池接上了陪护机的胸腔接口。电量 +18%。主人少喝一口，机器多亮一会儿。', en: 'The cell went into P-9’s chest port. Power +18%. The master drinks less; the machine stays awake longer.' },
+    ));
+  }
+  commit(next);
+}
+
+export type RoomContext = {
+  day: string;
+  power: number;
+  water: number;
+  food: number;
+  boatVisits: number;
+  shared: number;
+  lightLevel: number;
+  robotOn: boolean;
+  pendingChoice: boolean;
+  world: {
+    door: RoomWorld['door'];
+    safe: RoomWorld['safe'];
+    safeCodeKnown: boolean;
+    key: RoomWorld['key'];
+    drawer: RoomWorld['drawer'];
+    radio: RoomWorld['radio'];
+    fuse: RoomWorld['fuse'];
+    computerOn: boolean;
+    discovered: string[];
+  };
+  events: Array<{ at: string; kind: RoomEventKind; target: string; detail: string }>;
+  /** 更早的事件压缩成一行，避免长会话把上下文撑长 */
+  eventSummary?: string;
+  logs: Array<{ day: string; title: string; detail: string }>;
+};
+
+/** 给 P-9 的对话上下文：只摘最近几条，避免把提示词撑长 */
+export function getRoomContext(locale: 'zh' | 'en'): RoomContext {
+  const state = snapshot;
+  const older = state.events.slice(8);
+  const counts = new Map<string, number>();
+  older.forEach((event) => {
+    const key = `${event.kind}:${event.target}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  });
+  const parts = Array.from(counts.entries()).slice(0, 6).map(([key, count]) => {
+    const target = key.split(':')[1] ?? key;
+    return `${target}×${count}`;
+  });
+  const eventSummary = parts.length
+    ? `${locale === 'zh' ? '更早' : 'Earlier'}：${parts.join(locale === 'zh' ? '、' : ', ')}`
+    : undefined;
+  return {
+    day: state.lastDay,
+    power: round(state.power),
+    water: round(state.water),
+    food: state.food,
+    boatVisits: state.boatVisits,
+    shared: state.shared,
+    lightLevel: state.lightLevel,
+    robotOn: state.robotOn,
+    pendingChoice: Boolean(state.pendingChoice),
+    world: {
+      door: state.world.door,
+      safe: state.world.safe,
+      safeCodeKnown: state.world.safeCodeKnown,
+      key: state.world.key,
+      drawer: state.world.drawer,
+      radio: state.world.radio,
+      fuse: state.world.fuse,
+      computerOn: state.world.computerOn,
+      discovered: state.world.discovered.slice(),
+    },
+    events: state.events.slice(0, 8).map((event) => ({
+      at: event.at,
+      kind: event.kind,
+      target: event.target,
+      detail: locale === 'en' ? event.detail.en : event.detail.zh,
+    })),
+    eventSummary,
+    logs: state.logs.slice(0, 8).map((entry) => ({
+      day: entry.day,
+      title: locale === 'en' ? entry.title.en : entry.title.zh,
+      detail: locale === 'en' ? entry.detail.en : entry.detail.zh,
+    })),
+  };
+}

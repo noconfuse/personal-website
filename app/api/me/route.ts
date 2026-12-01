@@ -1,14 +1,12 @@
 import { NextRequest } from 'next/server';
-import { executeTool, getSystemPrompt, toolDefinitions, type ChatMessage } from '@/lib/ai';
+import { executeTool, getRobotSystemPrompt, getSystemPrompt, roomToolDefinitions, toolDefinitions, type ChatMessage, type RoomContext, type ToolDefinition } from '@/lib/ai';
+import { MESSAGE_TOKEN_BUDGET, RECENT_TOKEN_BUDGET, SUMMARY_TOKEN_BUDGET, estimateTokens, keepRecentByTokens, truncateByTokens } from '@/lib/token-budget';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
 
 const DEEPSEEK_URL = 'https://api.deepseek.com/chat/completions';
 const MODEL = 'deepseek-chat';
-const MAX_HISTORY = 12;
-const MAX_MESSAGE_CHARS = 1500;
-const MAX_TOTAL_CHARS = 12000;
 /** 防止模型无限连环调工具 */
 const MAX_TOOL_ROUNDS = 3;
 
@@ -56,27 +54,114 @@ function sameOrigin(request: NextRequest): boolean {
 
 function sanitizeMessages(input: unknown): ChatMessage[] {
   if (!Array.isArray(input)) return [];
-  return input
+  const messages = input
     .filter((msg): msg is ChatMessage => {
       if (!msg || typeof msg !== 'object') return false;
       const role = (msg as ChatMessage).role;
       const content = (msg as ChatMessage).content;
       return (role === 'user' || role === 'assistant') && typeof content === 'string';
     })
-    .slice(-MAX_HISTORY)
-    .map((msg) => ({ role: msg.role, content: msg.content.slice(0, MAX_MESSAGE_CHARS) }));
+    .map((msg) => ({ role: msg.role, content: truncateByTokens(msg.content, MESSAGE_TOKEN_BUDGET) }));
+  return keepRecentByTokens(messages, RECENT_TOKEN_BUDGET, 2).recent;
 }
 
-function deepseekBody(messages: ChatMessage[], stream: boolean) {
-  return JSON.stringify({ model: MODEL, messages, stream, temperature: 0.85, max_tokens: 1200, tools: toolDefinitions });
+/** 客户端传来的屋内状态；只保留 P-9 需要的读数，别让外部请求塞长文本 */
+function sanitizeRoomContext(input: unknown): RoomContext | undefined {
+  if (!input || typeof input !== 'object') return undefined;
+  const data = input as Record<string, unknown>;
+  const num = (key: string, fallback: number) => {
+    const value = Number(data[key]);
+    return Number.isFinite(value) ? value : fallback;
+  };
+  const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+  const logs = Array.isArray(data.logs)
+    ? data.logs.slice(0, 8).map((entry) => {
+      if (!entry || typeof entry !== 'object') return null;
+      const item = entry as Record<string, unknown>;
+      return {
+        day: typeof item.day === 'string' ? item.day.slice(0, 32) : '',
+        title: typeof item.title === 'string' ? item.title.slice(0, 120) : '',
+        detail: typeof item.detail === 'string' ? item.detail.slice(0, 240) : '',
+      };
+    }).filter((entry): entry is { day: string; title: string; detail: string } => Boolean(entry))
+    : [];
+  const worldInput = data.world && typeof data.world === 'object' ? data.world as Record<string, unknown> : null;
+  const enumStr = (value: unknown, allowed: string[], fallback: string) => (
+    typeof value === 'string' && allowed.includes(value) ? value : fallback
+  );
+  const world = worldInput ? {
+    door: enumStr(worldInput.door, ['locked', 'open'], 'locked'),
+    safe: enumStr(worldInput.safe, ['locked', 'open'], 'locked'),
+    safeCodeKnown: Boolean(worldInput.safeCodeKnown),
+    key: enumStr(worldInput.key, ['missing', 'held', 'used'], 'missing'),
+    drawer: enumStr(worldInput.drawer, ['closed', 'open'], 'closed'),
+    radio: enumStr(worldInput.radio, ['silent', 'tuned'], 'silent'),
+    fuse: enumStr(worldInput.fuse, ['missing', 'held', 'installed'], 'missing'),
+    computerOn: Boolean(worldInput.computerOn),
+    discovered: Array.isArray(worldInput.discovered)
+      ? worldInput.discovered.filter((item): item is string => typeof item === 'string').slice(0, 40).map((item) => item.slice(0, 40))
+      : [],
+  } : undefined;
+  const events = Array.isArray(data.events)
+    ? data.events.slice(0, 8).map((entry) => {
+      if (!entry || typeof entry !== 'object') return null;
+      const item = entry as Record<string, unknown>;
+      if (typeof item.target !== 'string') return null;
+      return {
+        at: typeof item.at === 'string' ? item.at.slice(0, 32) : '',
+        kind: enumStr(item.kind, ['inspect', 'interact', 'attempt', 'discover', 'system', 'control'], 'inspect'),
+        target: item.target.slice(0, 40),
+        detail: typeof item.detail === 'string' ? item.detail.slice(0, 160) : '',
+      };
+    }).filter((entry): entry is { at: string; kind: string; target: string; detail: string } => Boolean(entry))
+    : undefined;
+  return {
+    day: typeof data.day === 'string' ? data.day.slice(0, 32) : undefined,
+    power: clamp(num('power', 0), 0, 100),
+    water: clamp(num('water', 0), 0, 999),
+    food: clamp(num('food', 0), 0, 999),
+    boatVisits: clamp(Math.floor(num('boatVisits', 0)), 0, 9999),
+    shared: clamp(Math.floor(num('shared', 0)), 0, 9999),
+    lightLevel: clamp(num('lightLevel', 0), 0, 2),
+    robotOn: Boolean(data.robotOn),
+    pendingChoice: Boolean(data.pendingChoice),
+    world,
+    events,
+    logs,
+  };
 }
 
-async function upstreamChat(messages: ChatMessage[], stream: boolean) {
+function deepseekBody(messages: ChatMessage[], stream: boolean, tools: ToolDefinition[] = toolDefinitions) {
+  return JSON.stringify({ model: MODEL, messages, stream, temperature: 0.85, max_tokens: 1200, ...(tools.length ? { tools } : {}) });
+}
+
+async function upstreamChat(messages: ChatMessage[], stream: boolean, tools: ToolDefinition[] = toolDefinitions) {
   return fetch(DEEPSEEK_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.DEEPSEEK_API_KEY}` },
-    body: deepseekBody(messages, stream),
+    body: deepseekBody(messages, stream, tools),
   });
+}
+
+/** 把模型工具调用翻译成前端房间指令，随回答流一起下发 */
+function roomCommandFor(name: string, argsJson: string): Record<string, unknown> | null {
+  let args: Record<string, number>;
+  try {
+    args = JSON.parse(argsJson || '{}') as Record<string, number>;
+  } catch {
+    return null;
+  }
+  const num = (key: string, fallback: number) => {
+    const value = Number(args[key]);
+    return Number.isFinite(value) ? value : fallback;
+  };
+  switch (name) {
+    case 'room_light': return { type: 'room.light', level: num('level', 1) };
+    case 'room_flicker': return { type: 'room.flicker' };
+    case 'robot_turn': return { type: 'robot.turn', degrees: num('degrees', 0) };
+    case 'robot_wave': return { type: 'robot.wave' };
+    default: return null;
+  }
 }
 
 export async function POST(request: NextRequest) {
@@ -93,7 +178,7 @@ export async function POST(request: NextRequest) {
     return Response.json({ error: '今天聊得够多啦，让我歇会儿——明天再来找我。' }, { status: 429 });
   }
 
-  let body: { messages?: unknown; locale?: unknown };
+  let body: { messages?: unknown; summary?: unknown; locale?: unknown; persona?: unknown; room?: unknown };
   try {
     body = await request.json();
   } catch {
@@ -105,20 +190,31 @@ export async function POST(request: NextRequest) {
     return Response.json({ error: '缺少有效的对话内容' }, { status: 400 });
   }
 
-  const totalChars = history.reduce((sum, msg) => sum + msg.content.length, 0);
-  if (totalChars > MAX_TOTAL_CHARS) {
+  const totalTokens = history.reduce((sum, msg) => sum + estimateTokens(msg.content), 0);
+  if (totalTokens > RECENT_TOKEN_BUDGET * 2) {
     return Response.json({ error: '这次对话太长了，开个新对话继续聊吧。' }, { status: 413 });
   }
 
   const locale = body.locale === 'en' ? 'en' : 'zh';
-  const messages: ChatMessage[] = [{ role: 'system', content: getSystemPrompt(locale) }, ...history];
+  const persona = body.persona === 'robot' ? 'robot' : 'owner';
+  const roomContext = persona === 'robot' ? sanitizeRoomContext(body.room) : undefined;
+  const systemPrompt = persona === 'robot' ? getRobotSystemPrompt(locale, roomContext) : getSystemPrompt(locale);
+  const compactSummary = typeof body.summary === 'string' ? truncateByTokens(body.summary, SUMMARY_TOKEN_BUDGET) : '';
+  const messages: ChatMessage[] = [
+    { role: 'system', content: systemPrompt },
+    ...(compactSummary ? [{ role: 'system' as const, content: `此前对话摘要（只作为上下文，不要复述）：${compactSummary}` }] : []),
+    ...history,
+  ];
+
+  const tools = persona === 'robot' ? roomToolDefinitions : toolDefinitions;
+  const roomCommands: Record<string, unknown>[] = [];
 
   try {
     // 第一轮：非流式，判断是否需要工具调用
     let round = 0;
     // eslint-disable-next-line no-constant-condition
     while (true) {
-      const response = await upstreamChat(messages, false);
+      const response = await upstreamChat(messages, false, tools);
       if (!response.ok) {
         const detail = await response.text().catch(() => '');
         console.error('DeepSeek error:', response.status, detail.slice(0, 300));
@@ -131,9 +227,33 @@ export async function POST(request: NextRequest) {
       if (!toolCalls?.length || round >= MAX_TOOL_ROUNDS) {
         // 不需要工具：把模型答案直接推给流式阶段重放，保证前端拿到统一的流式体验
         if (choice?.content) {
-          const replay = await upstreamChat(messages, true);
+          const replay = await upstreamChat(messages, true, tools);
           if (replay.ok && replay.body) {
-            return new Response(replay.body, {
+            // P-9 的工具调用先转成房间指令，混在 SSE 里前端收到后立刻执行
+            const encoder = new TextEncoder();
+            const upstream = replay.body;
+            const merged = new ReadableStream<Uint8Array>({
+              async start(controller) {
+                for (const command of roomCommands) {
+                  controller.enqueue(encoder.encode(`data: ${JSON.stringify({ __roomCommand: command })}\n\n`));
+                }
+                const reader = upstream.getReader();
+                try {
+                  while (true) {
+                    const chunk = await reader.read();
+                    if (chunk.done) break;
+                    controller.enqueue(chunk.value);
+                  }
+                } finally {
+                  reader.releaseLock();
+                  controller.close();
+                }
+              },
+              cancel(reason) {
+                void upstream.cancel(reason).catch(() => undefined);
+              },
+            });
+            return new Response(merged, {
               headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive' },
             });
           }
@@ -147,6 +267,10 @@ export async function POST(request: NextRequest) {
       for (const call of toolCalls) {
         const result = executeTool(call.function.name, call.function.arguments, locale);
         messages.push({ role: 'tool', content: result, tool_call_id: call.id });
+        if (persona === 'robot') {
+          const command = roomCommandFor(call.function.name, call.function.arguments);
+          if (command) roomCommands.push(command);
+        }
       }
     }
   } catch (error) {

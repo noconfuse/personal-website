@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import localFont from 'next/font/local';
 import { Analytics } from '@vercel/analytics/next';
-import { getSiteConfig, type Locale } from '@/config/site';
+import type { Locale } from '@/config/site';
 import TranslationGuard from '@/components/TranslationGuard';
 import AiChatWidget from '@/components/AiChatWidget';
 import { localeAlternates } from '@/lib/i18n';
@@ -27,13 +27,12 @@ export async function generateMetadata({ params }: { params: { lang: Locale } })
   return buildLayoutMetadata(params.lang === 'en' ? 'en' : 'zh');
 }
 
+/**
+ * 整站只有一间屋子：没有导航栏、没有页脚，页面就是场景本身。
+ * 语言切换、作品、手稿、关于都收在房间内部。
+ */
 export default function LangLayout({ children, params }: { children: React.ReactNode; params: { lang: Locale } }) {
   const locale: Locale = params.lang === 'en' ? 'en' : 'zh';
-  const config = getSiteConfig(locale);
-  const home = locale === 'en' ? '/en' : '/';
-  const contactHref = locale === 'en' ? '/en#contact' : '/#contact';
-  const switchHref = locale === 'en' ? '/' : '/en';
-  const switchLabel = locale === 'en' ? '中文' : 'EN';
   const alt = localeAlternates('/');
 
   return (
@@ -48,21 +47,9 @@ export default function LangLayout({ children, params }: { children: React.React
       </head>
       <body className={`${sans.variable} ${mono.variable}`}>
         <TranslationGuard />
-        <div className="topline"><div className="wrap"><header className="site-header">
-          <a className="brand" href={home}><span className="brand-mark" /><span>{config.brand.label}</span></a>
-          <nav className="nav">
-            {config.navigation.map((item) => <a href={item.href} key={item.href}>{item.label}</a>)}
-            <a className="lang-switch" href={switchHref} hrefLang={locale === 'en' ? 'zh-CN' : 'en'}>{switchLabel}</a>
-            <a className="nav-cta" href={contactHref}>{locale === 'en' ? 'Start a project ↗' : '聊聊项目 ↗'}</a>
-          </nav>
-        </header></div></div>
         {children}
         <AiChatWidget locale={locale} />
         <Analytics />
-        <footer><div className="wrap"><div className="footer-inner">
-          <span className="mono">{config.brand.footer}</span>
-          <span className="mono">{config.social.map((item) => item.href ? <a href={item.href} key={item.label}>{item.label}　</a> : <span key={item.label}>{item.label}　</span>)}</span>
-        </div></div></footer>
       </body>
     </html>
   );

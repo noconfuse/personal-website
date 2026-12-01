@@ -1,0 +1,16 @@
+{
+  "name": "鹿码人的 3088 房间",
+  "short_name": "3088",
+  "description": "一间 3088 年的封闭避难屋，和一陪护机 P-9。",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#07131f",
+  "theme_color": "#07131f",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

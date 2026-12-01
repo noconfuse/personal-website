@@ -1,0 +1,1545 @@
+'use client';
+
+/**
+ * 3088 房间里那台电脑：全屏 Windows 11 风格桌面。
+ * 档案在 Edge 风格浏览器里；编辑器、扫雷、音乐是真应用；外部链接也在桌面浏览器窗口打开。
+ */
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import type { Locale } from '@/config/site';
+import { getRoomClock } from './room-date';
+import type { RoomState, BoatChoice } from './room-state';
+import { POWER_CRITICAL, applyBoatChoice, canOperateRobot, consumePower, markDiscovered } from './room-state';
+import { parseArticle } from './article';
+
+type Work = { title: string; year: string; description: string; tags: string[]; link?: string; github?: string };
+type Post = { title: string; date: string; description: string; readingTime: string; tags: string[]; content: string };
+type Profile = { intro: string; facts: ReadonlyArray<readonly [string, string]> };
+type MusicTrack = { src: string; title: string; artist?: string };
+
+type AppId = 'explorer' | 'browser' | 'editor' | 'cocos' | 'trae' | 'codex' | 'robot' | 'mines' | 'music' | 'web';
+type GlyphName = AppId | 'pc' | 'recycle';
+type BrowserTab = 'archive' | 'about' | 'log';
+type EditorMode = 'html' | 'robot';
+type ExplorerFolder = 'home' | 'music' | 'archive' | 'log' | 'recycle';
+type Cell = { mine: boolean; revealed: boolean; flagged: boolean; adjacent: number };
+type ContextMenu =
+  | { kind: 'desktop'; x: number; y: number }
+  | { kind: 'icon'; x: number; y: number; id: AppId }
+  | { kind: 'window'; x: number; y: number; id: AppId }
+  | { kind: 'taskbar'; x: number; y: number }
+  | { kind: 'taskapp'; x: number; y: number; id: AppId }
+  | { kind: 'text'; x: number; y: number };
+
+const DESKTOP_IDS: AppId[] = ['explorer', 'browser', 'editor', 'cocos', 'trae', 'codex', 'robot', 'mines', 'music'];
+const ALL_IDS: AppId[] = [...DESKTOP_IDS, 'web'];
+const WINDOW_W: Record<AppId, number> = {
+  explorer: 720, browser: 820, editor: 780, cocos: 560, trae: 560, codex: 560, robot: 620, mines: 420, music: 430, web: 860,
+};
+const WINDOW_H: Record<AppId, number> = {
+  explorer: 460, browser: 560, editor: 540, cocos: 380, trae: 380, codex: 380, robot: 560, mines: 480, music: 320, web: 580,
+};
+
+const emptyFlags = (): Record<AppId, boolean> => ALL_IDS.reduce((acc, id) => {
+  acc[id] = false;
+  return acc;
+}, {} as Record<AppId, boolean>);
+
+const defaultPositions = (): Record<AppId, { x: number; y: number }> => ({
+  explorer: { x: 80, y: 48 },
+  browser: { x: 120, y: 58 },
+  editor: { x: 180, y: 78 },
+  cocos: { x: 220, y: 62 },
+  trae: { x: 260, y: 88 },
+  codex: { x: 300, y: 70 },
+  robot: { x: 340, y: 54 },
+  mines: { x: 300, y: 96 },
+  music: { x: 400, y: 58 },
+  web: { x: 150, y: 66 },
+});
+
+const CANDIDATE_TRACKS: MusicTrack[] = [
+  { src: '/music/01.mp3', title: '01' },
+  { src: '/music/01.m4a', title: '01' },
+  { src: '/music/02.mp3', title: '02' },
+  { src: '/music/02.m4a', title: '02' },
+];
+
+async function discoverLocalTracks(): Promise<MusicTrack[]> {
+  const found = await Promise.all(CANDIDATE_TRACKS.map(async (track) => {
+    try {
+      const response = await fetch(track.src, { method: 'HEAD' });
+      return response.ok ? track : null;
+    } catch {
+      return null;
+    }
+  }));
+  return found.filter((item): item is MusicTrack => Boolean(item));
+}
+
+const DEFAULT_HTML = `<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>3088 · 值班中</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0b1117;color:#d7e5ea;font:14px/1.6 system-ui,sans-serif}
+.wrap{max-width:520px;margin:0 auto;padding:26px}
+header{display:flex;justify-content:space-between;align-items:center;padding-bottom:14px;border-bottom:1px solid #24323c;letter-spacing:.08em}
+header span{color:#e8f4f7}
+header em{color:#6f8794;font-style:normal;font-size:11px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:18px 0}
+.cell{padding:12px;border:1px solid #24323c;border-radius:6px;background:#111a22}
+.cell small{display:block;color:#7f97a4;font-size:10px}
+.cell b{display:block;margin:4px 0 8px;font-size:20px;font-weight:500}
+.cell i{display:block;height:3px;border-radius:2px;background:#4fc3a1}
+section{border:1px solid #24323c;border-radius:6px;background:#111a22;padding:14px 16px}
+h2{margin:0 0 10px;font-size:12px;font-weight:500;color:#9edcc8;letter-spacing:.1em}
+li{margin:6px 0;color:#c7d7de}
+button{margin-top:16px;padding:8px 14px;border:1px solid #4fc3a1;border-radius:5px;background:transparent;color:#9edcc8;cursor:pointer}
+button:hover{background:rgba(79,195,161,.12)}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header><span>3088 / 值班中</span><em>SECTOR 07</em></header>
+<div class="grid">
+<div class="cell"><small>电力</small><b>41%</b><i style="width:41%"></i></div>
+<div class="cell"><small>淡水</small><b>18L</b><i style="width:60%"></i></div>
+<div class="cell"><small>口粮</small><b>12</b><i style="width:44%"></i></div>
+</div>
+<section><h2>今晚</h2><ul><li>门不开。</li><li>等船。</li><li>P-9 守着。</li></ul></section>
+<button onclick="this.textContent='收到。'">确认值守</button>
+</div>
+</body>
+</html>`;
+
+const DEFAULT_ROBOT_CODE = [
+  '// 让陪护机说句话，再挥挥手',
+  "robot.say('你好，我是陪护机 P-9。');",
+  'robot.wave();',
+  "log('指令已执行');",
+].join('\n');
+
+const uiText = {
+  zh: {
+    start: '开始', search: '搜索应用、文件和设置', searchShort: '搜索', pinned: '已固定', shutdown: '返回房间',
+    explorer: '文件资源管理器', browser: 'Microsoft Edge', editor: 'Visual Studio Code', cocos: 'Cocos Creator', trae: 'Trae', codex: 'Codex', robot: '陪护机 P-9', mines: '扫雷', music: '音乐', web: 'Microsoft Edge',
+    pc: '此电脑', recycle: '回收站', appMissing: '3088 年只剩图标，程序本体已经丢失。', openRobotChat: '和 P-9 说话',
+    address: '地址', run: '运行', clear: '清空', preview: '预览', source: '代码',
+    htmlMode: '网页', robotMode: '机器人', output: '输出',
+    newGame: '新一局', flags: '旗子', minesLeft: '地雷', won: '这片区域安全了。', lost: '踩到雷了。再来一次。',
+    musicEmpty: '没有找到音乐。把音频放进 public/music，并在 tracks.json 里登记。',
+    musicFail: '音频没能播放，检查文件路径或格式。',
+    play: '播放', pause: '暂停',
+    lowPower: '电量太低，应用打不开。',
+    closeWindow: '关闭窗口', minimize: '最小化', maximize: '最大化', restore: '还原',
+    contextView: '查看', contextRefresh: '刷新', contextNew: '新建', contextTerminal: '在终端中打开', contextPersonalize: '个性化',
+    contextOpen: '打开', contextProperties: '属性', contextTaskManager: '任务管理器', contextTaskSettings: '任务栏设置',
+    contextUndo: '撤销', contextCopy: '复制', contextPaste: '粘贴', contextSelectAll: '全选', refreshed: '桌面已刷新。',
+    quick: '快速设置', notice: '通知', wifi: '网络', volume: '音量', brightness: '亮度',
+    airplane: '飞行模式', powerSave: '节电模式', bluetooth: '蓝牙', project: '投影', allSettings: '所有设置',
+    folderHome: '主页', folderMusic: '音乐', folderArchive: '档案', folderLog: '日志', folderRecycle: '回收站',
+    emptyRecycle: '回收站是空的。3088 年没有东西可扔。', noNotice: '没有新通知。船还没来。',
+    webNote: '如果站点禁止被嵌入，这里会显示空白；那是站点本身的限制，不是房间断网。',
+  },
+  en: {
+    start: 'Start', search: 'Search apps, files and settings', searchShort: 'Search', pinned: 'Pinned', shutdown: 'Back to room',
+    explorer: 'File Explorer', browser: 'Microsoft Edge', editor: 'Visual Studio Code', cocos: 'Cocos Creator', trae: 'Trae', codex: 'Codex', robot: 'P-9 Companion', mines: 'Minesweeper', music: 'Music', web: 'Microsoft Edge',
+    pc: 'This PC', recycle: 'Recycle Bin', appMissing: 'Only the icon survived in 3088. The program itself is gone.', openRobotChat: 'Talk to P-9',
+    address: 'Address', run: 'Run', clear: 'Clear', preview: 'Preview', source: 'Code',
+    htmlMode: 'Web', robotMode: 'Robot', output: 'Output',
+    newGame: 'New game', flags: 'Flags', minesLeft: 'Mines', won: 'The area is clear.', lost: 'You hit a mine. Try again.',
+    musicEmpty: 'No music found. Put audio in public/music and register it in tracks.json.',
+    musicFail: 'The track could not play. Check the file path or format.',
+    play: 'Play', pause: 'Pause',
+    lowPower: 'Power too low. The app will not open.',
+    closeWindow: 'Close window', minimize: 'Minimise', maximize: 'Maximise', restore: 'Restore',
+    contextView: 'View', contextRefresh: 'Refresh', contextNew: 'New', contextTerminal: 'Open in terminal', contextPersonalize: 'Personalise',
+    contextOpen: 'Open', contextProperties: 'Properties', contextTaskManager: 'Task Manager', contextTaskSettings: 'Taskbar settings',
+    contextUndo: 'Undo', contextCopy: 'Copy', contextPaste: 'Paste', contextSelectAll: 'Select all', refreshed: 'Desktop refreshed.',
+    quick: 'Quick settings', notice: 'Notifications', wifi: 'Network', volume: 'Volume', brightness: 'Brightness',
+    airplane: 'Airplane mode', powerSave: 'Power saver', bluetooth: 'Bluetooth', project: 'Cast', allSettings: 'All settings',
+    folderHome: 'Home', folderMusic: 'Music', folderArchive: 'Archive', folderLog: 'Log', folderRecycle: 'Recycle Bin',
+    emptyRecycle: 'The recycle bin is empty. There is nothing to throw away in 3088.', noNotice: 'No new notifications. The boat has not come yet.',
+    webNote: 'If the site refuses to be embedded, this frame stays blank. That is the site’s rule, not the room’s network.',
+  },
+} as const;
+
+type InfoAppId = 'cocos' | 'trae' | 'codex' | 'robot';
+const appInfoText = {
+  zh: {
+    cocos: {
+      subtitle: '游戏引擎 · 旧世界遗物',
+      body: 'Cocos Creator 的图标还留在桌面上。鹿码人曾用它把抽象逻辑做成能玩的交互；现在引擎本体已经不在了，只剩这段说明和几行再也跑不起来的脚本。',
+      facts: [] as ReadonlyArray<readonly [string, string]>,
+    },
+    trae: {
+      subtitle: 'AI 代码编辑器 · 旧世界遗物',
+      body: 'Trae 是鹿码人用过的 AI 编辑器。它擅长把想法快速写成原型；3088 年没有云端，也没有模型，只有一个空壳图标提醒他曾经还能这样写代码。',
+      facts: [] as ReadonlyArray<readonly [string, string]>,
+    },
+    codex: {
+      subtitle: '代码代理 · 旧世界遗物',
+      body: 'Codex 曾经能替人把一段意图变成代码。现在它沉默了；这台电脑里唯一还能执行指令的代理，是角落里那台被叫作 P-9 的陪护机。',
+      facts: [] as ReadonlyArray<readonly [string, string]>,
+    },
+    robot: {
+      subtitle: '陪护机',
+      body: '',
+      facts: [
+        ['厂家', '和众工业 / Hezhong Industries'],
+        ['型号', 'P-9 · 3088-P9-0417'],
+        ['功能', '陪护 / 房间中控'],
+        ['生产时间', '3081 年 11 月'],
+      ] as ReadonlyArray<readonly [string, string]>,
+    },
+  },
+  en: {
+    cocos: {
+      subtitle: 'Game engine · relic of the old world',
+      body: 'The Cocos Creator icon is still here. LuMaRen once used it to turn abstract logic into playable interactions. The engine itself is gone; only this note and a few scripts that will never run remain.',
+      facts: [] as ReadonlyArray<readonly [string, string]>,
+    },
+    trae: {
+      subtitle: 'AI code editor · relic of the old world',
+      body: 'Trae was the AI editor LuMaRen used to prototype ideas quickly. In 3088 there is no cloud and no model, only an empty icon reminding him that code once came that easily.',
+      facts: [] as ReadonlyArray<readonly [string, string]>,
+    },
+    codex: {
+      subtitle: 'Coding agent · relic of the old world',
+      body: 'Codex used to turn intent into code. It is silent now. The only agent in this machine that still executes instructions is the companion unit in the corner, called P-9.',
+      facts: [] as ReadonlyArray<readonly [string, string]>,
+    },
+    robot: {
+      subtitle: 'Companion unit',
+      body: '',
+      facts: [
+        ['Manufacturer', 'Hezhong Industries'],
+        ['Model', 'P-9 · 3088-P9-0417'],
+        ['Function', 'Companion / room control'],
+        ['Produced', 'November 3081'],
+      ] as ReadonlyArray<readonly [string, string]>,
+    },
+  },
+} as const;
+
+function createBoard(size: number, totalMines: number, safeRow: number, safeCol: number): Cell[][] {
+  const board: Cell[][] = Array.from({ length: size }, () =>
+    Array.from({ length: size }, () => ({ mine: false, revealed: false, flagged: false, adjacent: 0 })),
+  );
+  const candidates: Array<[number, number]> = [];
+  for (let row = 0; row < size; row += 1) {
+    for (let col = 0; col < size; col += 1) {
+      if (Math.abs(row - safeRow) <= 1 && Math.abs(col - safeCol) <= 1) continue;
+      candidates.push([row, col]);
+    }
+  }
+  for (let i = candidates.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+  }
+  candidates.slice(0, totalMines).forEach(([row, col]) => { board[row][col].mine = true; });
+  for (let row = 0; row < size; row += 1) {
+    for (let col = 0; col < size; col += 1) {
+      let count = 0;
+      for (let dr = -1; dr <= 1; dr += 1) {
+        for (let dc = -1; dc <= 1; dc += 1) {
+          if (dr === 0 && dc === 0) continue;
+          const r = row + dr;
+          const c = col + dc;
+          if (r >= 0 && r < size && c >= 0 && c < size && board[r][c].mine) count += 1;
+        }
+      }
+      board[row][col].adjacent = count;
+    }
+  }
+  return board;
+}
+
+function normalizeTracks(input: unknown): MusicTrack[] {
+  if (!input || typeof input !== 'object') return [];
+  const raw = Array.isArray((input as { tracks?: unknown }).tracks)
+    ? (input as { tracks: unknown[] }).tracks
+    : Array.isArray(input) ? input as unknown[] : [];
+  return raw.map((item, index) => {
+    if (typeof item === 'string') return { src: item, title: item.split('/').pop() ?? `Track ${index + 1}` };
+    if (!item || typeof item !== 'object') return null;
+    const data = item as Record<string, unknown>;
+    if (typeof data.src !== 'string') return null;
+    return {
+      src: data.src,
+      title: typeof data.title === 'string' ? data.title : data.src.split('/').pop() ?? `Track ${index + 1}`,
+      artist: typeof data.artist === 'string' ? data.artist : undefined,
+    };
+  }).filter((item): item is MusicTrack => Boolean(item));
+}
+
+function pad(n: number): string {
+  return n < 10 ? `0${n}` : String(n);
+}
+
+function formatAudioTime(value: number): string {
+  if (!Number.isFinite(value) || value < 0) return '00:00';
+  const total = Math.floor(value);
+  return `${pad(Math.floor(total / 60))}:${pad(total % 60)}`;
+}
+
+function TrayGlyph({ type }: { type: 'wifi' | 'volume' | 'bell' | 'power' }) {
+  const common = { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, 'aria-hidden': true };
+  if (type === 'wifi') {
+    return <svg {...common}><path d="M3.5 9.2a13 13 0 0 1 17 0M6.7 12.9a8.2 8.2 0 0 1 10.6 0M10 16.5a3.4 3.4 0 0 1 4 0" /><circle cx="12" cy="19.5" r="1" fill="currentColor" stroke="none" /></svg>;
+  }
+  if (type === 'volume') {
+    return <svg {...common}><path d="M4 9.5v5h3.2L12 18.5v-13L7.2 9.5H4Z" /><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" /></svg>;
+  }
+  if (type === 'bell') {
+    return <svg {...common}><path d="M18 8.5a6 6 0 1 0-12 0c0 6-2 6.5-2 7.5h16c0-1-2-1.5-2-7.5Z" /><path d="M10 20h4" /></svg>;
+  }
+  return <svg {...common}><path d="M12 3v9" /><path d="M7.1 6.4a8 8 0 1 0 9.8 0" /></svg>;
+}
+
+function SearchGlyph({ large = false }: { large?: boolean }) {
+  const size = large ? 20 : 17;
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+      <circle cx="10.5" cy="10.5" r="6.5" />
+      <path d="M15.5 15.5 21 21" />
+    </svg>
+  );
+}
+
+function AppGlyph({ name }: { name: GlyphName }) {
+  const shapes: Record<GlyphName, ReactNode> = {
+    pc: (
+      <>
+        <rect x="7" y="10" width="34" height="25" rx="4" fill="#e8f1fa" />
+        <rect x="10" y="13" width="28" height="19" rx="2" fill="#0b2b4a" />
+        <path d="M13 17l8-2v7l-8 2z" fill="#4cc2ff" />
+        <path d="M23 15l12-2v7l-12 2z" fill="#2d7fc4" />
+        <path d="M21 35h6l2 5H19z" fill="#b8c6d3" />
+        <rect x="15" y="40" width="18" height="2" rx="1" fill="#9aa9b7" />
+      </>
+    ),
+    explorer: (
+      <>
+        <path d="M6 16a4 4 0 0 1 4-4h9l4 4h15a4 4 0 0 1 4 4v16a4 4 0 0 1-4 4H10a4 4 0 0 1-4-4z" fill="#ffd45c" />
+        <path d="M6 23h36v13a4 4 0 0 1-4 4H10a4 4 0 0 1-4-4z" fill="#f0a31a" />
+        <path d="M10 27h28" stroke="#fff" strokeOpacity=".32" strokeWidth="2" />
+      </>
+    ),
+    browser: edgeShape(),
+    web: edgeShape(),
+    editor: (
+      <>
+        <path d="M17 13 8 24l9 11" stroke="#fff" strokeWidth="4" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M31 13l9 11-9 11" stroke="#fff" strokeWidth="4" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M27 10 21 38" stroke="#9fe0ff" strokeWidth="2.5" strokeLinecap="round" />
+      </>
+    ),
+    cocos: (
+      <>
+        <path d="M35 14a13 13 0 1 0 0 20" stroke="#fff" strokeWidth="5" fill="none" strokeLinecap="round" />
+        <circle cx="24" cy="24" r="4.5" fill="#fff" />
+        <path d="M28 12l4 3-3 4" stroke="#fff" strokeWidth="2.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+      </>
+    ),
+    trae: (
+      <>
+        <path d="M11 13h26v5H29v17h-10V18h-8z" fill="#fff" />
+        <circle cx="34" cy="33" r="4.5" fill="#7cc4ff" />
+      </>
+    ),
+    codex: (
+      <>
+        <path d="M16 14 8 24l8 10" stroke="#fff" strokeWidth="3.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M32 14l8 10-8 10" stroke="#fff" strokeWidth="3.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M27 11 21 37" stroke="#a5b4c4" strokeWidth="2.5" strokeLinecap="round" />
+      </>
+    ),
+    robot: (
+      <>
+        <rect x="8" y="12" width="32" height="24" rx="7" fill="#e8f1f7" />
+        <rect x="11" y="16" width="26" height="13" rx="5" fill="#092333" />
+        <path d="M14 22h20" stroke="#4cc2ff" strokeWidth="2" strokeLinecap="round" />
+        <circle cx="17" cy="32" r="2" fill="#4cc2ff" />
+        <circle cx="31" cy="32" r="2" fill="#7fe3c0" />
+        <path d="M24 8v4" stroke="#b8c6d3" strokeWidth="2" strokeLinecap="round" />
+        <circle cx="24" cy="7" r="2" fill="#b8c6d3" />
+      </>
+    ),
+    mines: (
+      <>
+        <rect x="9" y="9" width="30" height="30" rx="6" fill="#fff" fillOpacity=".92" />
+        <path d="M24 11v22" stroke="#d13438" strokeWidth="3" strokeLinecap="round" />
+        <path d="M24 14c7 0 12 4 12 9H24z" fill="#d13438" />
+        <rect x="18" y="32" width="12" height="3" rx="1.5" fill="#d13438" />
+      </>
+    ),
+    music: (
+      <path d="M29 10v18a6 6 0 1 1-4-5.7V15l13-3v13a6 6 0 1 1-4-5.7V9z" fill="#fff" />
+    ),
+    recycle: (
+      <>
+        <path d="M13 16h22l-2 21H15z" fill="#e8f1f6" fillOpacity=".95" />
+        <path d="M11 13h26" stroke="#a8bbc5" strokeWidth="3" strokeLinecap="round" />
+        <path d="M20 13v-3h8v3" stroke="#a8bbc5" strokeWidth="2" fill="none" />
+        <path d="M20 22l4 5 4-5" stroke="#8aa0ad" strokeWidth="2" fill="none" />
+      </>
+    ),
+  };
+  return <span className={`app-glyph ${name}`}><svg viewBox="0 0 48 48" aria-hidden="true">{shapes[name]}</svg></span>;
+}
+
+function edgeShape(): ReactNode {
+  return (
+    <>
+      <path d="M9 27c4-10 14-15 26-12 3 1 5 3 6 5-8-4-19-1-24 7-2 3-3 7-3 11C10 35 8 31 9 27z" fill="#fff" fillOpacity=".95" />
+      <path d="M9 28c2 8 9 13 19 12 5-.5 9-3 12-7-6 4-15 5-22 1-4-2-7-5-9-6z" fill="#bfefff" fillOpacity=".92" />
+    </>
+  );
+}
+
+export default function RoomDesktop({
+  locale, brand, email, works, posts, profile, roomState, muted, onClose, onRunRobot,
+}: {
+  locale: Locale;
+  brand: string;
+  email: string;
+  works: Work[];
+  posts: Post[];
+  profile: Profile;
+  roomState: RoomState;
+  muted: boolean;
+  onClose: () => void;
+  onRunRobot: (source: string) => string[];
+}) {
+  const t = uiText[locale];
+  const [clock, setClock] = useState(getRoomClock);
+  const [openWindows, setOpenWindows] = useState<Record<AppId, boolean>>(() => ({ ...emptyFlags(), browser: true }));
+  const [focused, setFocused] = useState<AppId>('browser');
+  const [positions, setPositions] = useState<Record<AppId, { x: number; y: number }>>(defaultPositions);
+  const [startOpen, setStartOpen] = useState(false);
+  const [trayPanel, setTrayPanel] = useState<'quick' | 'notice' | null>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenu | null>(null);
+  const [toast, setToast] = useState('');
+  const [maximized, setMaximized] = useState<Record<AppId, boolean>>(emptyFlags);
+  const [minimized, setMinimized] = useState<Record<AppId, boolean>>(emptyFlags);
+  const [browserTab, setBrowserTab] = useState<BrowserTab>('archive');
+  const [workIndex, setWorkIndex] = useState<number | null>(null);
+  const [postIndex, setPostIndex] = useState<number | null>(null);
+  const [explorerFolder, setExplorerFolder] = useState<ExplorerFolder>('home');
+  const [webUrl, setWebUrl] = useState('');
+  const [webTitle, setWebTitle] = useState('');
+  const [volume, setVolume] = useState(0.8);
+  const [brightness, setBrightness] = useState(1);
+  const [quickToggles, setQuickToggles] = useState({ airplane: false, powerSave: false, bluetooth: true });
+
+  const [editorMode, setEditorMode] = useState<EditorMode>('html');
+  const [htmlCode, setHtmlCode] = useState(DEFAULT_HTML);
+  const [previewHtml, setPreviewHtml] = useState(DEFAULT_HTML);
+  const [robotCode, setRobotCode] = useState(DEFAULT_ROBOT_CODE);
+  const [robotOutput, setRobotOutput] = useState('');
+
+  const [board, setBoard] = useState<Cell[][] | null>(null);
+  const [gameState, setGameState] = useState<'ready' | 'playing' | 'won' | 'lost'>('ready');
+  const [flags, setFlags] = useState(10);
+
+  const [tracks, setTracks] = useState<MusicTrack[]>([]);
+  const [trackIndex, setTrackIndex] = useState(0);
+  const [musicOn, setMusicOn] = useState(false);
+  const [audioTime, setAudioTime] = useState(0);
+  const [audioDuration, setAudioDuration] = useState(0);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const dragRef = useRef<{ id: AppId; dx: number; dy: number } | null>(null);
+  const gutterRef = useRef<HTMLDivElement | null>(null);
+  const [terminalInput, setTerminalInput] = useState('');
+  const [terminalLines, setTerminalLines] = useState<string[]>([]);
+  const [cursor, setCursor] = useState({ line: 1, col: 1 });
+  const toastTimer = useRef<number | null>(null);
+  const currentTrack = tracks[trackIndex] ?? null;
+
+  useEffect(() => {
+    const tick = () => setClock(getRoomClock());
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const response = await fetch('/music/tracks.json');
+        const data = response.ok ? await response.json() : null;
+        const declared = normalizeTracks(data);
+        if (declared.length) {
+          if (alive) setTracks(declared);
+          return;
+        }
+        const discovered = await discoverLocalTracks();
+        if (alive) setTracks(discovered);
+      } catch {
+        if (alive) setTracks([]);
+      }
+    })();
+    return () => { alive = false; };
+  }, []);
+
+  useEffect(() => {
+    const move = (event: PointerEvent) => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      setPositions((prev) => ({
+        ...prev,
+        [drag.id]: {
+          x: Math.max(0, Math.min(window.innerWidth - 180, event.clientX - drag.dx)),
+          y: Math.max(0, Math.min(window.innerHeight - 80, event.clientY - drag.dy)),
+        },
+      }));
+    };
+    const up = () => { dragRef.current = null; };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    return () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+    };
+  }, []);
+
+  const notify = useCallback((text: string) => {
+    setToast(text);
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(''), 3600);
+  }, []);
+
+  const showContext = (event: ReactMouseEvent, target: { kind: ContextMenu['kind']; id?: AppId }) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setTrayPanel(null);
+    setStartOpen(false);
+    setContextMenu({ ...target, x: event.clientX, y: event.clientY } as ContextMenu);
+  };
+
+  const runTextCommand = (command: string) => {
+    setContextMenu(null);
+    document.execCommand(command);
+  };
+
+  useEffect(() => () => {
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+    audioRef.current?.pause();
+  }, []);
+
+  useEffect(() => {
+    if (openWindows.robot && !minimized.robot) {
+      markDiscovered('clue:robot');
+    }
+  }, [openWindows.robot, minimized.robot]);
+
+  const openApp = useCallback((id: AppId) => {
+    const highPower = id === 'editor' || id === 'mines' || id === 'music';
+    if (highPower && !canOperateRobot()) {
+      notify(t.lowPower);
+      return;
+    }
+    consumePower(0.18);
+    setOpenWindows((prev) => ({ ...prev, [id]: true }));
+    setMinimized((prev) => ({ ...prev, [id]: false }));
+    setFocused(id);
+    setStartOpen(false);
+    setTrayPanel(null);
+  }, [notify, t.lowPower]);
+
+  const openExplorer = useCallback((folder: ExplorerFolder) => {
+    setExplorerFolder(folder);
+    openApp('explorer');
+  }, [openApp]);
+
+  const openWeb = (url: string, title: string) => {
+    if (!url) return;
+    consumePower(0.3);
+    setWebUrl(url);
+    setWebTitle(title);
+    setOpenWindows((prev) => ({ ...prev, web: true }));
+    setMinimized((prev) => ({ ...prev, web: false }));
+    setFocused('web');
+    setStartOpen(false);
+    setTrayPanel(null);
+  };
+
+  const switchBrowserTab = (next: BrowserTab) => {
+    setBrowserTab(next);
+    setWorkIndex(null);
+    setPostIndex(null);
+    consumePower(0.04);
+    if (next === 'about') markDiscovered('clue:identity');
+  };
+
+  const startDrag = (event: ReactPointerEvent, id: AppId) => {
+    setFocused(id);
+    if (maximized[id]) return;
+    const pos = positions[id];
+    dragRef.current = { id, dx: event.clientX - pos.x, dy: event.clientY - pos.y };
+  };
+
+  /* ---- 音乐：播放 public/music 里的真实音频 ---- */
+  const stopMusic = useCallback(() => {
+    audioRef.current?.pause();
+    setMusicOn(false);
+  }, []);
+
+  const toggleMaximize = useCallback((id: AppId) => {
+    setMaximized((prev) => ({ ...prev, [id]: !prev[id] }));
+    setMinimized((prev) => ({ ...prev, [id]: false }));
+    setFocused(id);
+  }, []);
+
+  const minimizeApp = useCallback((id: AppId) => {
+    if (id === 'music') stopMusic();
+    setMinimized((prev) => ({ ...prev, [id]: true }));
+    setStartOpen(false);
+    setTrayPanel(null);
+  }, [stopMusic]);
+
+  const closeApp = useCallback((id: AppId) => {
+    if (id === 'music') stopMusic();
+    setOpenWindows((prev) => ({ ...prev, [id]: false }));
+    setMinimized((prev) => ({ ...prev, [id]: false }));
+    setMaximized((prev) => ({ ...prev, [id]: false }));
+    setFocused((current) => (
+      current === id
+        ? (ALL_IDS.find((item) => item !== id && openWindows[item] && !minimized[item]) ?? 'explorer')
+        : current
+    ));
+  }, [stopMusic, openWindows, minimized]);
+
+  const handleTaskApp = useCallback((id: AppId) => {
+    if (!openWindows[id]) {
+      openApp(id);
+      return;
+    }
+    if (minimized[id]) {
+      setMinimized((prev) => ({ ...prev, [id]: false }));
+      setFocused(id);
+      return;
+    }
+    if (focused === id) minimizeApp(id);
+    else setFocused(id);
+  }, [openWindows, minimized, focused, openApp, minimizeApp]);
+
+  const toggleMusic = () => {
+    if (musicOn) {
+      stopMusic();
+      return;
+    }
+    if (!canOperateRobot()) {
+      notify(t.lowPower);
+      return;
+    }
+    if (!currentTrack) {
+      notify(t.musicEmpty);
+      return;
+    }
+    consumePower(0.3);
+    setMusicOn(true);
+  };
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!musicOn || !audio || !currentTrack) return;
+    audio.load();
+    void audio.play().catch(() => {
+      setMusicOn(false);
+      notify(t.musicFail);
+    });
+  }, [musicOn, trackIndex, currentTrack, notify, t.musicFail]);
+
+  useEffect(() => {
+    if (audioRef.current) {
+      audioRef.current.muted = muted;
+      audioRef.current.volume = volume;
+    }
+  }, [muted, volume]);
+
+  useEffect(() => {
+    if (!musicOn) return;
+    const timer = window.setInterval(() => consumePower(0.12), 2000);
+    return () => window.clearInterval(timer);
+  }, [musicOn]);
+
+  useEffect(() => {
+    if (roomState.power <= POWER_CRITICAL && musicOn) stopMusic();
+  }, [roomState.power, musicOn, stopMusic]);
+
+  /* ---- 扫雷 ---- */
+  const SIZE = 9;
+  const MINES = 10;
+  const revealFrom = (source: Cell[][], row: number, col: number): Cell[][] => {
+    const next = source.map((line) => line.map((cell) => ({ ...cell })));
+    const queue: Array<[number, number]> = [[row, col]];
+    while (queue.length) {
+      const [r, c] = queue.shift()!;
+      const cell = next[r][c];
+      if (cell.revealed || cell.flagged) continue;
+      cell.revealed = true;
+      if (cell.adjacent === 0 && !cell.mine) {
+        for (let dr = -1; dr <= 1; dr += 1) {
+          for (let dc = -1; dc <= 1; dc += 1) {
+            const nr = r + dr;
+            const nc = c + dc;
+            if (nr >= 0 && nr < SIZE && nc >= 0 && nc < SIZE && !next[nr][nc].revealed) queue.push([nr, nc]);
+          }
+        }
+      }
+    }
+    return next;
+  };
+
+  const clickCell = (row: number, col: number) => {
+    if (gameState === 'won' || gameState === 'lost') return;
+    if (!canOperateRobot()) {
+      notify(t.lowPower);
+      return;
+    }
+    consumePower(0.03);
+    let base = board;
+    if (!base) {
+      base = createBoard(SIZE, MINES, row, col);
+      setBoard(base);
+      setGameState('playing');
+    }
+    const cell = base[row][col];
+    if (cell.flagged) return;
+    if (cell.mine) {
+      setGameState('lost');
+      setBoard(base.map((line) => line.map((item) => ({ ...item, revealed: item.mine ? true : item.revealed }))));
+      return;
+    }
+    const next = revealFrom(base, row, col);
+    const safe = next.flat().filter((item) => !item.mine && item.revealed).length;
+    if (safe === SIZE * SIZE - MINES) setGameState('won');
+    setBoard(next);
+  };
+
+  const flagCell = (row: number, col: number) => {
+    if (!board || gameState === 'won' || gameState === 'lost') return;
+    consumePower(0.02);
+    setBoard((prev) => prev!.map((line, r) => line.map((cell, c) => (
+      r === row && c === col && !cell.revealed ? { ...cell, flagged: !cell.flagged } : cell
+    ))));
+    setFlags((prev) => prev + (board[row][col].flagged ? 1 : -1));
+  };
+
+  const resetGame = () => {
+    consumePower(0.08);
+    setBoard(null);
+    setGameState('ready');
+    setFlags(MINES);
+  };
+
+  const runHtml = () => {
+    if (!canOperateRobot()) {
+      notify(t.lowPower);
+      return;
+    }
+    consumePower(0.8);
+    setPreviewHtml(htmlCode);
+  };
+
+  const runRobot = () => {
+    if (!canOperateRobot()) {
+      notify(t.lowPower);
+      return;
+    }
+    consumePower(1.2, { zh: '运行机器人脚本', en: 'Robot script run' });
+    setRobotOutput(onRunRobot(robotCode).join('\n'));
+  };
+
+  const handleChoice = (choice: BoatChoice) => {
+    applyBoatChoice(choice);
+    const labels = {
+      keep: locale === 'zh' ? '补给收进柜子了。' : 'Supplies put away.',
+      chargeRoom: locale === 'zh' ? '配电箱回了一点电。' : 'The distribution box took some charge.',
+      chargeRobot: locale === 'zh' ? 'P-9 的胸腔灯亮了一点。' : 'P-9’s chest light came up.',
+    };
+    notify(labels[choice]);
+  };
+
+  const copy = useMemo(() => ({
+    tabs: {
+      archive: locale === 'zh' ? '档案' : 'ARCHIVE',
+      about: locale === 'zh' ? '关于' : 'ABOUT',
+      log: locale === 'zh' ? '日志' : 'LOG',
+    },
+    works: locale === 'zh' ? '残存作品档案' : 'Surviving work archive',
+    notes: locale === 'zh' ? '压在铁架下的手稿' : 'Manuscripts under the rack',
+    unit: locale === 'zh' ? '件' : 'items',
+    empty: locale === 'zh' ? '档案已经读不出来了。' : 'The archive is no longer readable.',
+    back: locale === 'zh' ? '回到档案' : 'Back to archive',
+    visit: locale === 'zh' ? '打开线上版本' : 'Open live',
+    source: locale === 'zh' ? '看源码' : 'Source',
+    logIntro: locale === 'zh'
+      ? '日历每天撕一页。船来过，水少下去，有人扫码关注了公众号，屋里就回一点电。'
+      : 'One page torn each day. The boat comes, the water drops, and a followed account sends a little power back.',
+    resources: {
+      power: locale === 'zh' ? '电量' : 'Power',
+      water: locale === 'zh' ? '淡水' : 'Water',
+      food: locale === 'zh' ? '口粮' : 'Rations',
+      boat: locale === 'zh' ? '船来访' : 'Boat visits',
+      shared: locale === 'zh' ? '扫码充电' : 'QR charges',
+    },
+    choiceTitle: locale === 'zh' ? '船留下的额外补给' : 'The extra share from the boat',
+    choiceHint: locale === 'zh' ? '一份补给，只能选一个去处。' : 'One share. One destination.',
+    choices: {
+      keep: locale === 'zh' ? '留给自己' : 'Keep it here',
+      chargeRoom: locale === 'zh' ? '给房屋充电' : 'Charge the room',
+      chargeRobot: locale === 'zh' ? '给 P-9 充电' : 'Charge P-9',
+    },
+    logEmpty: locale === 'zh' ? '还没有记录。明天再来看。' : 'No entries yet. Come back tomorrow.',
+  }), [locale]);
+
+  const browserBody = (
+    <div className="win-browser">
+      <div className="win-browser-tabs">
+        {(['archive', 'about', 'log'] as BrowserTab[]).map((tab) => (
+          <button key={tab} type="button" className={browserTab === tab ? 'on' : ''} onClick={() => switchBrowserTab(tab)}>
+            {copy.tabs[tab]}
+          </button>
+        ))}
+      </div>
+      <div className="win-address">
+        <span className="win-address-secure" aria-hidden="true" />
+        <code>file:///3088/{browserTab}{workIndex !== null ? `/${pad(workIndex + 1)}` : ''}</code>
+      </div>
+      <div className="win-browser-body">
+        {browserTab === 'log' ? (
+          <>
+            <h3>{copy.logIntro}</h3>
+            <dl className="room-resource-grid">
+              <div><dt>{copy.resources.power}</dt><dd>{Math.round(roomState.power)}%</dd></div>
+              <div><dt>{copy.resources.water}</dt><dd>{roomState.water.toFixed(1)} L</dd></div>
+              <div><dt>{copy.resources.food}</dt><dd>{roomState.food}</dd></div>
+              <div><dt>{copy.resources.boat}</dt><dd>{roomState.boatVisits}</dd></div>
+              <div><dt>{copy.resources.shared}</dt><dd>{roomState.shared}</dd></div>
+            </dl>
+            {roomState.pendingChoice && (
+              <div className="room-boat-choice">
+                <h4>{copy.choiceTitle}</h4>
+                <p>{copy.choiceHint}</p>
+                <div className="room-actions">
+                  {(['keep', 'chargeRoom', 'chargeRobot'] as BoatChoice[]).map((choice) => (
+                    <button
+                      className={`room-btn${choice === 'chargeRoom' ? ' primary' : ''}`}
+                      key={choice}
+                      type="button"
+                      onClick={() => handleChoice(choice)}
+                    >
+                      {copy.choices[choice]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {roomState.logs.length === 0 ? (
+              <p className="room-panel-note">{copy.logEmpty}</p>
+            ) : (
+              <ul className="room-log-list">
+                {roomState.logs.map((entry) => (
+                  <li key={entry.id} className={`room-log-${entry.kind}`}>
+                    <span>{entry.day} · {entry.title[locale]}</span>
+                    <p>{entry.detail[locale]}</p>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
+        ) : browserTab === 'about' ? (
+          <>
+            <p className="room-panel-lead">{profile.intro}</p>
+            <dl className="room-meta">
+              {profile.facts.map(([label, value]) => (
+                <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
+              ))}
+            </dl>
+          </>
+        ) : (() => {
+          const work = workIndex !== null ? works[workIndex] : null;
+          const post = postIndex !== null ? posts[postIndex] : null;
+          if (work) {
+            return (
+              <>
+                <button className="room-back" type="button" onClick={() => setWorkIndex(null)}>← {copy.back}</button>
+                <p className="room-panel-lead">{work.description}</p>
+                <ul className="room-tags">{work.tags.map((tag) => <li key={tag}>{tag}</li>)}</ul>
+                {work.link || work.github ? (
+                  <div className="room-actions">
+                    {work.link && <button className="room-btn primary" type="button" onClick={() => openWeb(work.link!, work.title)}>{copy.visit} ↗</button>}
+                    {work.github && <button className="room-btn" type="button" onClick={() => openWeb(work.github!, `${work.title} · GitHub`)}>{copy.source} ↗</button>}
+                  </div>
+                ) : null}
+              </>
+            );
+          }
+          if (post) {
+            return (
+              <>
+                <button className="room-back" type="button" onClick={() => setPostIndex(null)}>← {copy.back}</button>
+                <p className="room-article-meta">{post.date} · {post.readingTime}</p>
+                <div className="room-article">
+                  {parseArticle(post.content).map((block, index) => {
+                    if (block.kind === 'h') return <h3 key={index}>{block.text}</h3>;
+                    if (block.kind === 'quote') return <blockquote key={index}>{block.text}</blockquote>;
+                    if (block.kind === 'li') return <p className="room-article-item" key={index}>{block.text}</p>;
+                    return <p key={index}>{block.text}</p>;
+                  })}
+                </div>
+              </>
+            );
+          }
+          return (
+            <>
+              <p className="room-panel-lead">{copy.works} · {works.length} {copy.unit}</p>
+              {works.length === 0 ? <p className="room-panel-note">{copy.empty}</p> : (
+                <ul className="room-works room-works-btn">
+                  {works.map((item, index) => (
+                    <li key={`${item.title}-${index}`}>
+                      <button type="button" onClick={() => { consumePower(0.05); setWorkIndex(index); setPostIndex(null); }}>
+                        <span>{pad(index + 1)}</span><strong>{item.title}</strong><em>{item.year}</em>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <p className="room-panel-lead win-notes-title">{copy.notes} · {posts.length}</p>
+              {posts.length === 0 ? <p className="room-panel-note">{copy.empty}</p> : (
+                <ul className="room-works room-works-btn">
+                  {posts.map((item, index) => (
+                    <li key={`${item.title}-${index}`}>
+                      <button type="button" onClick={() => { consumePower(0.05); setPostIndex(index); setWorkIndex(null); }}>
+                        <span>{pad(index + 1)}</span><strong>{item.title}</strong><em>{item.date.slice(0, 7)}</em>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <div className="room-actions">
+                <a className="room-btn" href={`mailto:${email}`}>{locale === 'zh' ? '发一封邮件' : 'Send an email'} ↗</a>
+              </div>
+            </>
+          );
+        })()}
+      </div>
+    </div>
+  );
+
+  const editorCode = editorMode === 'html' ? htmlCode : robotCode;
+  const fileName = editorMode === 'html' ? 'index.html' : 'robot.js';
+  const codeLines = editorCode.split('\n');
+  const clearEditor = () => {
+    consumePower(0.1);
+    setRobotOutput('');
+    setPreviewHtml(DEFAULT_HTML);
+    if (editorMode === 'html') setHtmlCode(DEFAULT_HTML);
+    else setRobotCode(DEFAULT_ROBOT_CODE);
+  };
+
+  const updateCursor = (element: HTMLTextAreaElement) => {
+    const before = element.value.slice(0, element.selectionStart);
+    const lines = before.split('\n');
+    setCursor({ line: lines.length, col: lines[lines.length - 1].length + 1 });
+  };
+
+  const runTerminal = () => {
+    const command = terminalInput.trim();
+    if (!command) return;
+    if (command === 'clear') {
+      setTerminalLines([]);
+      setTerminalInput('');
+      return;
+    }
+    let output = '';
+    if (command === 'help') output = 'ls · cat · run · clear · echo';
+    else if (command === 'ls') output = 'index.html   robot.js   README.md';
+    else if (command === 'cat') output = `${fileName} · ${codeLines.length} lines`;
+    else if (command === 'run') {
+      if (editorMode === 'html') runHtml(); else runRobot();
+      output = 'done';
+    } else if (command.startsWith('echo ')) output = command.slice(5);
+    else output = `command not found: ${command}`;
+    setTerminalLines((lines) => [...lines, `$ ${command}`, output].slice(-10));
+    setTerminalInput('');
+  };
+
+  const editorBody = (
+    <div className="vscode">
+      <div className="vscode-workbench">
+        <aside className="vscode-activity">
+          <button type="button" className="on" aria-label="Explorer">▤</button>
+          <button type="button" aria-label="Search">⌕</button>
+          <button type="button" aria-label="Source Control">⑂</button>
+          <button type="button" aria-label="Run and Debug">▷</button>
+          <button type="button" aria-label="Extensions">⊞</button>
+        </aside>
+
+        <aside className="vscode-sidebar">
+          <div className="vscode-side-title">EXPLORER</div>
+          <div className="vscode-tree-root">3088</div>
+          <div className="vscode-tree">
+            <button type="button" className={editorMode === 'html' ? 'on' : ''} onClick={() => setEditorMode('html')}><i>◇</i>index.html</button>
+            <button type="button" className={editorMode === 'robot' ? 'on' : ''} onClick={() => setEditorMode('robot')}><i>JS</i>robot.js</button>
+            <button type="button" disabled><i>≡</i>README.md</button>
+          </div>
+          <div className="vscode-side-title">OUTLINE</div>
+          <div className="vscode-outline">P-9 · room controller</div>
+        </aside>
+
+        <div className="vscode-main">
+          <div className="vscode-tabs">
+            <button type="button" className={editorMode === 'html' ? 'on' : ''} onClick={() => setEditorMode('html')}><i>◇</i>index.html<span>×</span></button>
+            <button type="button" className={editorMode === 'robot' ? 'on' : ''} onClick={() => setEditorMode('robot')}><i>JS</i>robot.js<span>×</span></button>
+            <div className="vscode-tab-actions">
+              <button type="button" onClick={clearEditor}>{t.clear}</button>
+              <button type="button" className="primary" onClick={editorMode === 'html' ? runHtml : runRobot}>▷ {t.run}</button>
+            </div>
+          </div>
+
+          <div className="vscode-breadcrumb">3088 <span>›</span> {fileName}</div>
+
+          <div className="vscode-editor-split">
+            <div className="vscode-editor">
+              <div className="vscode-gutter" ref={gutterRef} aria-hidden="true">
+                {codeLines.map((_, index) => <span key={index}>{index + 1}</span>)}
+              </div>
+              <textarea
+                spellCheck={false}
+                aria-label={t.source}
+                value={editorCode}
+                onChange={(event) => {
+                  if (editorMode === 'html') setHtmlCode(event.target.value); else setRobotCode(event.target.value);
+                  updateCursor(event.currentTarget);
+                }}
+                onSelect={(event) => updateCursor(event.currentTarget)}
+                onKeyUp={(event) => updateCursor(event.currentTarget)}
+                onScroll={(event) => { if (gutterRef.current) gutterRef.current.scrollTop = event.currentTarget.scrollTop; }}
+                onContextMenu={(event) => showContext(event, { kind: 'text' })}
+              />
+              <div className="vscode-minimap" aria-hidden="true">
+                {codeLines.map((line, index) => <i key={index} style={{ width: `${Math.min(92, 14 + line.length * 1.3)}%` }} />)}
+              </div>
+            </div>
+            <div className="vscode-preview">
+              <div className="vscode-pane-head">{editorMode === 'html' ? t.preview : t.output}</div>
+              {editorMode === 'html' ? (
+                <iframe title="preview" sandbox="allow-scripts" srcDoc={previewHtml} />
+              ) : (
+                <pre>{robotOutput || '// output will appear here'}</pre>
+              )}
+            </div>
+          </div>
+
+          <div className="vscode-panel">
+            <div className="vscode-panel-tabs">
+              <button type="button">PROBLEMS</button>
+              <button type="button">OUTPUT</button>
+              <button type="button" className="on">TERMINAL</button>
+            </div>
+            <div className="vscode-terminal-body">
+              <pre>
+                {terminalLines.length
+                  ? terminalLines.join('\n')
+                  : `3088@room:~/3088$ ${editorMode === 'html' ? 'npm run preview' : 'node robot.js'}\n${editorMode === 'html' ? 'preview ready on file:///3088' : robotOutput || 'waiting for input...'}`}
+              </pre>
+              <label className="vscode-terminal-input">
+                <span>❯</span>
+                <input
+                  value={terminalInput}
+                  onChange={(event) => setTerminalInput(event.target.value)}
+                  onKeyDown={(event) => { if (event.key === 'Enter') runTerminal(); }}
+                  placeholder="help"
+                  aria-label="terminal"
+                />
+              </label>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div className="vscode-status">
+        <span>⑂ main*</span>
+        <span>⊗ 0 &nbsp; ⚠ 0</span>
+        <span className="spacer" />
+        <span>Ln {cursor.line}, Col {cursor.col}</span>
+        <span>UTF-8</span>
+        <span>{editorMode === 'html' ? 'HTML' : 'JavaScript'}</span>
+        <span>3088</span>
+      </div>
+    </div>
+  );
+
+  const minesBody = (
+    <div className="win-mines">
+      <div className="win-mines-bar">
+        <span>{t.minesLeft}: {Math.max(0, MINES - flags)}</span>
+        <button type="button" onClick={resetGame}>{t.newGame}</button>
+      </div>
+      <div className="win-mines-grid" style={{ gridTemplateColumns: `repeat(${SIZE}, 1fr)` }}>
+        {(board ?? Array.from({ length: SIZE }, () => Array.from({ length: SIZE }, () => ({ mine: false, revealed: false, flagged: false, adjacent: 0 })))).flatMap((line, row) =>
+          line.map((cell, col) => (
+            <button
+              key={`${row}-${col}`}
+              type="button"
+              className={`${cell.revealed ? 'open' : ''}${cell.flagged ? ' flag' : ''}${cell.revealed && cell.mine ? ' boom' : ''} n${cell.adjacent}`}
+              onClick={() => clickCell(row, col)}
+              onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); flagCell(row, col); }}
+            >
+              {cell.flagged ? '⚑' : cell.revealed ? (cell.mine ? '×' : cell.adjacent || '') : ''}
+            </button>
+          )),
+        )}
+      </div>
+      <p className="win-mines-status">
+        {gameState === 'won' ? t.won : gameState === 'lost' ? t.lost : `${t.flags}: ${flags}`}
+      </p>
+    </div>
+  );
+
+  const musicBody = (
+    <div className="win-music">
+      <audio
+        ref={audioRef}
+        src={currentTrack?.src}
+        preload="metadata"
+        onTimeUpdate={(event) => setAudioTime(event.currentTarget.currentTime)}
+        onLoadedMetadata={(event) => setAudioDuration(event.currentTarget.duration || 0)}
+        onEnded={() => setTrackIndex((index) => (index + 1) % Math.max(1, tracks.length))}
+        onError={() => { if (musicOn) notify(t.musicFail); }}
+      />
+      <div className="win-music-cover" data-playing={musicOn ? 'true' : 'false'}>
+        <span>3088</span>
+      </div>
+      <div className="win-music-info">
+        <span className="win-music-label">NOW PLAYING</span>
+        <h3>{currentTrack?.title ?? t.musicEmpty}</h3>
+        <p>{currentTrack?.artist ?? (locale === 'zh' ? '本地音频' : 'Local audio')}</p>
+        <div className="win-music-progress">
+          <i style={{ width: `${audioDuration ? (audioTime / audioDuration) * 100 : 0}%` }} />
+        </div>
+        <div className="win-music-time">
+          <span>{formatAudioTime(audioTime)}</span><span>{formatAudioTime(audioDuration)}</span>
+        </div>
+        <div className="win-music-controls">
+          <button type="button" aria-label="previous" onClick={() => setTrackIndex((index) => (index - 1 + tracks.length) % Math.max(1, tracks.length))}>|◀</button>
+          <button type="button" className="primary" onClick={toggleMusic}>{musicOn ? t.pause : t.play}</button>
+          <button type="button" aria-label="next" onClick={() => setTrackIndex((index) => (index + 1) % Math.max(1, tracks.length))}>▶|</button>
+        </div>
+      </div>
+    </div>
+  );
+
+  const webBody = (
+    <div className="win-browser">
+      <div className="win-browser-tabs"><button type="button" className="on">{webTitle || t.web}</button></div>
+      <div className="win-address">
+        <span className="win-address-secure" aria-hidden="true" />
+        <code>{webUrl}</code>
+      </div>
+      <div className="win-web-frame">
+        {webUrl ? (
+          <iframe src={webUrl} title={webTitle || t.web} sandbox="allow-scripts allow-same-origin allow-forms allow-popups" referrerPolicy="no-referrer" />
+        ) : null}
+        <p className="win-web-note">{t.webNote}</p>
+      </div>
+    </div>
+  );
+
+  const folderLabels: Record<ExplorerFolder, string> = {
+    home: t.folderHome, music: t.folderMusic, archive: t.folderArchive, log: t.folderLog, recycle: t.folderRecycle,
+  };
+  const openBrowserTab = (tab: BrowserTab) => {
+    setBrowserTab(tab);
+    setWorkIndex(null);
+    setPostIndex(null);
+    consumePower(0.04);
+    openApp('browser');
+  };
+  const explorerBody = (
+    <div className="win-explorer">
+      <aside className="win-explorer-side">
+        <strong>{t.pc}</strong>
+        {(['home', 'music', 'archive', 'log', 'recycle'] as ExplorerFolder[]).map((folder) => (
+          <button
+            key={folder}
+            type="button"
+            className={explorerFolder === folder ? 'on' : ''}
+            onClick={() => { consumePower(0.02); setExplorerFolder(folder); }}
+          >
+            <i className={`folder-glyph ${folder}`}>{folder === 'music' ? '♪' : folder === 'recycle' ? '▤' : folder === 'log' ? '≡' : folder === 'archive' ? '▣' : '⌂'}</i>
+            <span>{folderLabels[folder]}</span>
+          </button>
+        ))}
+      </aside>
+      <div className="win-explorer-main">
+        <div className="win-explorer-bar">
+          <span>{folderLabels[explorerFolder]}</span>
+          <code>file:///3088/{explorerFolder}</code>
+        </div>
+        <div className="win-explorer-grid">
+          {explorerFolder === 'home' ? (
+            <>
+              <button type="button" onClick={() => openExplorer('music')}><i className="folder-glyph music">♪</i><span>{t.folderMusic}</span></button>
+              <button type="button" onClick={() => openBrowserTab('archive')}><i className="folder-glyph archive">▣</i><span>{t.folderArchive}</span></button>
+              <button type="button" onClick={() => openBrowserTab('log')}><i className="folder-glyph log">≡</i><span>{t.folderLog}</span></button>
+              <button type="button" onClick={() => openExplorer('recycle')}><i className="folder-glyph recycle">▤</i><span>{t.folderRecycle}</span></button>
+            </>
+          ) : explorerFolder === 'music' ? (
+            <button type="button" onClick={() => openApp('music')}><i className="folder-glyph music">♪</i><span>{t.folderMusic}</span></button>
+          ) : explorerFolder === 'archive' ? (
+            <button type="button" onClick={() => openBrowserTab('archive')}><i className="folder-glyph archive">▣</i><span>{t.folderArchive}</span></button>
+          ) : explorerFolder === 'log' ? (
+            <button type="button" onClick={() => openBrowserTab('log')}><i className="folder-glyph log">≡</i><span>{t.folderLog}</span></button>
+          ) : (
+            <p className="win-explorer-empty">{t.emptyRecycle}</p>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  const infoBody = (id: InfoAppId) => {
+    const info = appInfoText[locale][id];
+    return (
+      <div className="win-info">
+        <div className="win-info-hero">
+          <AppGlyph name={id} />
+          <div>
+            <h2>{t[id]}</h2>
+            <p>{info.subtitle}</p>
+          </div>
+        </div>
+        {info.body && <p className="win-info-lead">{info.body}</p>}
+        {info.facts.length > 0 && (
+          <dl className="win-info-facts">
+            {info.facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+          </dl>
+        )}
+        <div className="room-actions">
+          <button
+            className="room-btn primary"
+            type="button"
+            onClick={() => {
+              if (id === 'robot') {
+                if (!canOperateRobot() || !roomState.robotOn) {
+                  notify(t.lowPower);
+                  return;
+                }
+                onClose();
+                window.dispatchEvent(new CustomEvent('luma:chat-open', { detail: { persona: 'robot' } }));
+              } else {
+                consumePower(0.04);
+                notify(t.appMissing);
+              }
+            }}
+          >
+            {id === 'robot' ? t.openRobotChat : t.run}
+          </button>
+          <button className="room-btn" type="button" onClick={() => notify(t.contextProperties)}>{t.contextProperties}</button>
+        </div>
+      </div>
+    );
+  };
+
+  const appTitles: Record<AppId, string> = {
+    explorer: t.explorer,
+    browser: `${t.browser} — ${brand}`,
+    editor: t.editor,
+    cocos: t.cocos,
+    trae: t.trae,
+    codex: t.codex,
+    robot: t.robot,
+    mines: t.mines,
+    music: t.music,
+    web: webTitle || t.web,
+  };
+  const bodies: Record<AppId, ReactNode> = {
+    explorer: explorerBody, browser: browserBody, editor: editorBody,
+    cocos: infoBody('cocos'), trae: infoBody('trae'), codex: infoBody('codex'), robot: infoBody('robot'),
+    mines: minesBody, music: musicBody, web: webBody,
+  };
+  const appIcons: Record<AppId, ReactNode> = {
+    explorer: <AppGlyph name="explorer" />,
+    browser: <AppGlyph name="browser" />,
+    editor: <AppGlyph name="editor" />,
+    cocos: <AppGlyph name="cocos" />,
+    trae: <AppGlyph name="trae" />,
+    codex: <AppGlyph name="codex" />,
+    robot: <AppGlyph name="robot" />,
+    mines: <AppGlyph name="mines" />,
+    music: <AppGlyph name="music" />,
+    web: <AppGlyph name="web" />,
+  };
+
+  const renderContextMenu = () => {
+    if (!contextMenu) return null;
+    const close = () => setContextMenu(null);
+    const items: Array<{ label: string; glyph: string; action: () => void; danger?: boolean }> = [];
+
+    if (contextMenu.kind === 'desktop') {
+      items.push(
+        { label: t.contextView, glyph: '▣', action: () => notify(t.contextView) },
+        { label: t.contextRefresh, glyph: '↻', action: () => notify(t.refreshed) },
+        { label: t.contextNew, glyph: '＋', action: () => { setEditorMode('html'); openApp('editor'); } },
+        { label: t.contextTerminal, glyph: '⌘', action: () => { setEditorMode('robot'); openApp('editor'); } },
+        { label: t.contextPersonalize, glyph: '⚙', action: () => setTrayPanel('quick') },
+      );
+    } else if (contextMenu.kind === 'icon') {
+      items.push(
+        { label: t.contextOpen, glyph: '▣', action: () => openApp(contextMenu.id) },
+        { label: t.contextProperties, glyph: 'i', action: () => notify(`${appTitles[contextMenu.id]} · ${t.contextProperties}`) },
+      );
+    } else if (contextMenu.kind === 'window') {
+      items.push(
+        {
+          label: maximized[contextMenu.id] ? t.restore : t.maximize,
+          glyph: maximized[contextMenu.id] ? '❐' : '□',
+          action: () => toggleMaximize(contextMenu.id),
+        },
+        { label: t.minimize, glyph: '—', action: () => minimizeApp(contextMenu.id) },
+        { label: t.closeWindow, glyph: '×', action: () => closeApp(contextMenu.id), danger: true },
+      );
+    } else if (contextMenu.kind === 'taskbar') {
+      items.push(
+        { label: t.contextTaskManager, glyph: '▤', action: () => notify(t.contextTaskManager) },
+        { label: t.contextTaskSettings, glyph: '⚙', action: () => setTrayPanel('quick') },
+      );
+    } else if (contextMenu.kind === 'taskapp') {
+      const id = contextMenu.id;
+      const isOpen = openWindows[id];
+      items.push({
+        label: isOpen && !minimized[id] ? t.minimize : t.contextOpen,
+        glyph: isOpen && !minimized[id] ? '—' : '▣',
+        action: () => handleTaskApp(id),
+      });
+      if (isOpen) {
+        items.push({ label: t.closeWindow, glyph: '×', action: () => closeApp(id), danger: true });
+      }
+      items.push({ label: t.contextProperties, glyph: 'i', action: () => notify(`${appTitles[id]} · ${t.contextProperties}`) });
+    } else {
+      items.push(
+        { label: t.contextUndo, glyph: '↶', action: () => runTextCommand('undo') },
+        { label: t.contextCopy, glyph: '⧉', action: () => runTextCommand('copy') },
+        { label: t.contextPaste, glyph: '⎘', action: () => runTextCommand('paste') },
+        { label: t.contextSelectAll, glyph: '☐', action: () => runTextCommand('selectAll') },
+      );
+    }
+
+    const anchoredToTaskbar = contextMenu.kind === 'taskbar' || contextMenu.kind === 'taskapp';
+    const menuHeight = items.length * 34 + 12;
+    const menuTop = anchoredToTaskbar
+      ? Math.max(8, window.innerHeight - 60 - menuHeight)
+      : Math.min(contextMenu.y, window.innerHeight - menuHeight - 12);
+
+    return (
+      <div
+        className={`win-context${anchoredToTaskbar ? ' taskbar' : ''}`}
+        style={{
+          left: Math.min(contextMenu.x, window.innerWidth - 220),
+          ...(anchoredToTaskbar ? { bottom: 52 } : { top: menuTop }),
+        }}
+        onPointerDown={(event) => event.stopPropagation()}
+        onClick={(event) => event.stopPropagation()}
+      >
+        {items.map((item, index) => (
+          <button key={`${item.label}-${index}`} type="button" className={item.danger ? 'danger' : ''} onClick={() => { item.action(); close(); }}>
+            <i>{item.glyph}</i><span>{item.label}</span>
+          </button>
+        ))}
+      </div>
+    );
+  };
+
+  const renderWindow = (id: AppId) => {
+    const pos = positions[id];
+    const rect = maximized[id]
+      ? { left: 0, top: 0, width: '100vw', height: 'calc(100vh - 52px)', zIndex: 8 }
+      : { left: pos.x, top: pos.y, width: WINDOW_W[id], height: WINDOW_H[id], zIndex: focused === id ? 7 : 3 };
+    return (
+      <section
+        key={id}
+        className={`win-window${focused === id ? ' focused' : ''}${maximized[id] ? ' maximized' : ''}`}
+        style={rect}
+        onPointerDown={() => setFocused(id)}
+        onContextMenu={(event) => showContext(event, { kind: 'window', id })}
+      >
+        <header className="win-title" onPointerDown={(event) => startDrag(event, id)} onDoubleClick={() => toggleMaximize(id)}>
+          <span className="win-title-icon">{appIcons[id]}</span>
+          <span className="win-title-text">{appTitles[id]}</span>
+          <div className="win-title-actions">
+            <button type="button" aria-label={t.minimize} onClick={() => minimizeApp(id)}>—</button>
+            <button type="button" aria-label={maximized[id] ? t.restore : t.maximize} onClick={() => toggleMaximize(id)}>{maximized[id] ? '❐' : '□'}</button>
+            <button type="button" aria-label={t.closeWindow} onClick={() => closeApp(id)}>×</button>
+          </div>
+        </header>
+        <div className="win-body">{bodies[id]}</div>
+      </section>
+    );
+  };
+
+  return (
+    <div
+      className="win-os"
+      onContextMenu={(event) => showContext(event, { kind: 'desktop' })}
+      onPointerDown={(event) => {
+        if (!(event.target as HTMLElement).closest('.win-context')) setContextMenu(null);
+      }}
+    >
+      <div
+        className="win-wallpaper"
+        style={{ filter: `brightness(${brightness})` }}
+        onClick={() => { setStartOpen(false); setTrayPanel(null); }}
+        aria-hidden="true"
+      >
+        <span>3088</span>
+      </div>
+
+      <div className="win-icons">
+        <button type="button" onClick={() => openExplorer('home')} onContextMenu={(event) => showContext(event, { kind: 'icon', id: 'explorer' })}>
+          <i><AppGlyph name="pc" /></i><span>{t.pc}</span>
+        </button>
+        {DESKTOP_IDS.filter((id) => id !== 'explorer').map((id) => (
+          <button
+            key={id}
+            type="button"
+            data-app-id={id}
+            onClick={() => openApp(id)}
+            onContextMenu={(event) => showContext(event, { kind: 'icon', id })}
+          >
+            <i>{appIcons[id]}</i>
+            <span>{appTitles[id].split(' — ')[0]}</span>
+          </button>
+        ))}
+        <button type="button" onClick={() => openExplorer('recycle')} onContextMenu={(event) => showContext(event, { kind: 'icon', id: 'explorer' })}>
+          <i><AppGlyph name="recycle" /></i><span>{t.recycle}</span>
+        </button>
+      </div>
+
+      {ALL_IDS.filter((id) => openWindows[id] && !minimized[id]).map((id) => renderWindow(id))}
+
+      {trayPanel === 'quick' && (
+        <div className="win-quick">
+          <div className="quick-toggles">
+            {([
+              ['airplane', t.airplane, !quickToggles.airplane],
+              ['powerSave', t.powerSave, quickToggles.powerSave],
+              ['bluetooth', t.bluetooth, quickToggles.bluetooth],
+              ['project', t.project, false],
+            ] as Array<[keyof typeof quickToggles | 'project', string, boolean]>).map(([key, label, on]) => (
+              <button
+                key={key}
+                type="button"
+                className={on ? 'on' : ''}
+                onClick={() => {
+                  if (key === 'project') { notify(t.allSettings); return; }
+                  setQuickToggles((prev) => ({ ...prev, [key]: !prev[key] }));
+                }}
+              >
+                <i />{label}
+              </button>
+            ))}
+          </div>
+          <div className="quick-sliders">
+            <label>
+              <span>{t.brightness}</span>
+              <input type="range" min="0.6" max="1.2" step="0.05" value={brightness} onChange={(event) => setBrightness(Number(event.target.value))} />
+            </label>
+            <label>
+              <span>{t.volume}</span>
+              <input type="range" min="0" max="1" step="0.05" value={volume} onChange={(event) => setVolume(Number(event.target.value))} />
+            </label>
+          </div>
+          <div className="quick-foot">
+            <span><TrayGlyph type="power" />{Math.round(roomState.power)}%</span>
+            <button type="button" onClick={() => notify(t.allSettings)}>{t.allSettings}</button>
+          </div>
+        </div>
+      )}
+
+      {trayPanel === 'notice' && (
+        <div className="win-notice">
+          <strong>{t.notice}</strong>
+          <div className="notice-item">
+            <b>P-9</b>
+            <p>{locale === 'zh' ? '我在。电量只剩这些，省着点用。' : 'I am here. Power is low. Use it carefully.'}</p>
+          </div>
+          <div className="notice-item">
+            <b>{copy.resources.power}</b>
+            <p>{Math.round(roomState.power)}% · {copy.resources.boat} {roomState.boatVisits}</p>
+          </div>
+          <p className="notice-empty">{t.noNotice}</p>
+        </div>
+      )}
+
+      {startOpen && (
+        <div className="win-start-menu">
+          <div className="win-start-user">
+            <i>P9</i>
+            <span>{brand}</span>
+            <small>{locale === 'zh' ? '本地账户' : 'Local account'}</small>
+          </div>
+          <label className="win-search">
+            <SearchGlyph />
+            <input placeholder={t.search} readOnly />
+          </label>
+          <strong>{t.pinned}</strong>
+          <div className="win-pinned">
+            {DESKTOP_IDS.map((id) => (
+              <button key={id} type="button" onClick={() => openApp(id)}>
+                <i>{appIcons[id]}</i><span>{appTitles[id].split(' — ')[0]}</span>
+              </button>
+            ))}
+          </div>
+          <div className="win-start-bottom">
+            <button type="button" onClick={() => { setTrayPanel('quick'); setStartOpen(false); }}>⚙ {t.allSettings}</button>
+            <button type="button" className="danger" onClick={onClose}>⏻ {t.shutdown}</button>
+          </div>
+        </div>
+      )}
+
+      {toast && <div className="win-toast">{toast}</div>}
+      {renderContextMenu()}
+
+      <div className="win-taskbar" onContextMenu={(event) => showContext(event, { kind: 'taskbar' })}>
+        <div className="win-taskbar-left">
+          <button type="button" className={`win-start${startOpen ? ' on' : ''}`} aria-label={t.start} onClick={() => { setStartOpen((value) => !value); setTrayPanel(null); }}>
+            <i><b /><b /><b /><b /></i>
+          </button>
+          <button type="button" className="win-task-search" onClick={() => { setStartOpen(true); setTrayPanel(null); }}>
+            <SearchGlyph large /><span>{t.searchShort}</span>
+          </button>
+        </div>
+        <div className="win-task-apps">
+          {ALL_IDS.filter((id) => id !== 'web' || openWindows.web).map((id) => (
+            <button
+              key={id}
+              type="button"
+              className={`win-task-app${openWindows[id] && !minimized[id] && focused === id ? ' on' : ''}${minimized[id] ? ' minimized' : ''}`}
+              aria-label={appTitles[id]}
+              onClick={() => handleTaskApp(id)}
+              onContextMenu={(event) => showContext(event, { kind: 'taskapp', id })}
+            >
+              {appIcons[id]}
+            </button>
+          ))}
+        </div>
+        <div className="win-tray">
+          <button type="button" className="win-tray-icon" aria-label={t.wifi} onClick={() => setTrayPanel((panel) => panel === 'quick' ? null : 'quick')}><TrayGlyph type="wifi" /></button>
+          <button type="button" className="win-tray-icon" aria-label={t.volume} onClick={() => setTrayPanel((panel) => panel === 'quick' ? null : 'quick')}><TrayGlyph type="volume" /></button>
+          <span className="win-tray-power"><TrayGlyph type="power" />{Math.round(roomState.power)}%</span>
+          <button type="button" className="win-tray-clock" onClick={() => setTrayPanel((panel) => panel === 'quick' ? null : 'quick')}>
+            <span>{clock.time}</span><small>{clock.key}</small>
+          </button>
+          <button type="button" className="win-tray-icon" aria-label={t.notice} onClick={() => setTrayPanel((panel) => panel === 'notice' ? null : 'notice')}><TrayGlyph type="bell" /></button>
+        </div>
+      </div>
+    </div>
+  );
+}
