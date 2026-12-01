@@ -33,10 +33,10 @@ type ContextMenu =
 const DESKTOP_IDS: AppId[] = ['explorer', 'browser', 'editor', 'cocos', 'trae', 'codex', 'robot', 'mines', 'music'];
 const ALL_IDS: AppId[] = [...DESKTOP_IDS, 'web'];
 const WINDOW_W: Record<AppId, number> = {
-  explorer: 720, browser: 820, editor: 780, cocos: 560, trae: 560, codex: 560, robot: 620, mines: 420, music: 430, web: 860,
+  explorer: 720, browser: 820, editor: 780, cocos: 560, trae: 560, codex: 560, robot: 620, mines: 420, music: 600, web: 860,
 };
 const WINDOW_H: Record<AppId, number> = {
-  explorer: 460, browser: 560, editor: 540, cocos: 380, trae: 380, codex: 380, robot: 560, mines: 480, music: 320, web: 580,
+  explorer: 460, browser: 560, editor: 540, cocos: 380, trae: 380, codex: 380, robot: 560, mines: 480, music: 560, web: 580,
 };
 
 const emptyFlags = (): Record<AppId, boolean> => ALL_IDS.reduce((acc, id) => {
@@ -53,7 +53,7 @@ const defaultPositions = (): Record<AppId, { x: number; y: number }> => ({
   codex: { x: 300, y: 70 },
   robot: { x: 340, y: 54 },
   mines: { x: 300, y: 96 },
-  music: { x: 400, y: 58 },
+  music: { x: 340, y: 46 },
   web: { x: 150, y: 66 },
 });
 
@@ -129,8 +129,11 @@ const uiText = {
     address: '地址', run: '运行', clear: '清空', preview: '预览', source: '代码',
     htmlMode: '网页', robotMode: '机器人', output: '输出',
     newGame: '新一局', flags: '旗子', minesLeft: '地雷', won: '这片区域安全了。', lost: '踩到雷了。再来一次。',
-    musicEmpty: '没有找到音乐。把音频放进 public/music，并在 tracks.json 里登记。',
-    musicFail: '音频没能播放，检查文件路径或格式。',
+    musicEmpty: '这台机器里没有留下音频。',
+    musicFail: '这段音频放不出来。',
+    musicPlaylist: '播放列表',
+    musicNowPlaying: 'NOW PLAYING',
+    musicUnknownArtist: '未知演奏者',
     play: '播放', pause: '暂停',
     lowPower: '电量太低，应用打不开。',
     closeWindow: '关闭窗口', minimize: '最小化', maximize: '最大化', restore: '还原',
@@ -150,8 +153,11 @@ const uiText = {
     address: 'Address', run: 'Run', clear: 'Clear', preview: 'Preview', source: 'Code',
     htmlMode: 'Web', robotMode: 'Robot', output: 'Output',
     newGame: 'New game', flags: 'Flags', minesLeft: 'Mines', won: 'The area is clear.', lost: 'You hit a mine. Try again.',
-    musicEmpty: 'No music found. Put audio in public/music and register it in tracks.json.',
-    musicFail: 'The track could not play. Check the file path or format.',
+    musicEmpty: 'No audio left on this machine.',
+    musicFail: 'This track won’t play.',
+    musicPlaylist: 'Playlist',
+    musicNowPlaying: 'NOW PLAYING',
+    musicUnknownArtist: 'Unknown artist',
     play: 'Play', pause: 'Pause',
     lowPower: 'Power too low. The app will not open.',
     closeWindow: 'Close window', minimize: 'Minimise', maximize: 'Maximise', restore: 'Restore',
@@ -1115,6 +1121,29 @@ export default function RoomDesktop({
     </div>
   );
 
+  const seekTo = (event: ReactMouseEvent<HTMLDivElement>) => {
+    const audio = audioRef.current;
+    if (!audio || !audioDuration) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+    audio.currentTime = ratio * audioDuration;
+    setAudioTime(audio.currentTime);
+  };
+
+  const selectTrack = (index: number) => {
+    if (index === trackIndex) {
+      toggleMusic();
+      return;
+    }
+    if (!canOperateRobot()) {
+      notify(t.lowPower);
+      return;
+    }
+    if (!musicOn) consumePower(0.3);
+    setTrackIndex(index);
+    setMusicOn(true);
+  };
+
   const musicBody = (
     <div className="win-music">
       <audio
@@ -1126,24 +1155,63 @@ export default function RoomDesktop({
         onEnded={() => setTrackIndex((index) => (index + 1) % Math.max(1, tracks.length))}
         onError={() => { if (musicOn) notify(t.musicFail); }}
       />
-      <div className="win-music-cover" data-playing={musicOn ? 'true' : 'false'}>
-        <span>3088</span>
+      <div className="win-music-head">
+        <div className="win-music-cover" data-playing={musicOn ? 'true' : 'false'}>
+          <span>3088</span>
+        </div>
+        <div className="win-music-info">
+          <span className="win-music-label">{t.musicNowPlaying}</span>
+          <h3>{currentTrack?.title ?? t.musicEmpty}</h3>
+          <p>{currentTrack?.artist ?? t.musicUnknownArtist}</p>
+          <div
+            className="win-music-progress"
+            role="slider"
+            tabIndex={0}
+            aria-label="seek"
+            aria-valuemin={0}
+            aria-valuemax={Math.round(audioDuration)}
+            aria-valuenow={Math.round(audioTime)}
+            onClick={seekTo}
+          >
+            <i style={{ width: `${audioDuration ? (audioTime / audioDuration) * 100 : 0}%` }} />
+          </div>
+          <div className="win-music-time">
+            <span>{formatAudioTime(audioTime)}</span><span>{formatAudioTime(audioDuration)}</span>
+          </div>
+          <div className="win-music-controls">
+            <button type="button" aria-label="previous" onClick={() => setTrackIndex((index) => (index - 1 + tracks.length) % Math.max(1, tracks.length))}>◀</button>
+            <button type="button" className="primary" onClick={toggleMusic}>{musicOn ? t.pause : t.play}</button>
+            <button type="button" aria-label="next" onClick={() => setTrackIndex((index) => (index + 1) % Math.max(1, tracks.length))}>▶</button>
+          </div>
+        </div>
       </div>
-      <div className="win-music-info">
-        <span className="win-music-label">NOW PLAYING</span>
-        <h3>{currentTrack?.title ?? t.musicEmpty}</h3>
-        <p>{currentTrack?.artist ?? (locale === 'zh' ? '本地音频' : 'Local audio')}</p>
-        <div className="win-music-progress">
-          <i style={{ width: `${audioDuration ? (audioTime / audioDuration) * 100 : 0}%` }} />
+      <div className="win-music-list">
+        <div className="win-music-list-head">
+          <span>{t.musicPlaylist}</span>
+          <em>{tracks.length}</em>
         </div>
-        <div className="win-music-time">
-          <span>{formatAudioTime(audioTime)}</span><span>{formatAudioTime(audioDuration)}</span>
-        </div>
-        <div className="win-music-controls">
-          <button type="button" aria-label="previous" onClick={() => setTrackIndex((index) => (index - 1 + tracks.length) % Math.max(1, tracks.length))}>|◀</button>
-          <button type="button" className="primary" onClick={toggleMusic}>{musicOn ? t.pause : t.play}</button>
-          <button type="button" aria-label="next" onClick={() => setTrackIndex((index) => (index + 1) % Math.max(1, tracks.length))}>▶|</button>
-        </div>
+        {tracks.length === 0 ? (
+          <div className="win-music-empty">{t.musicEmpty}</div>
+        ) : (
+          <ol>
+            {tracks.map((track, index) => {
+              const active = index === trackIndex;
+              return (
+                <li key={track.src}>
+                  <button type="button" className={active ? 'on' : ''} onClick={() => selectTrack(index)}>
+                    <span className="win-music-num">
+                      {active && musicOn ? <i className="win-music-eq"><b /><b /><b /></i> : pad(index + 1)}
+                    </span>
+                    <span className="win-music-meta">
+                      <strong>{track.title}</strong>
+                      <em>{track.artist ?? t.musicUnknownArtist}</em>
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+        )}
       </div>
     </div>
   );
