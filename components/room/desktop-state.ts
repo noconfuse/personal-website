@@ -1,0 +1,95 @@
+/**
+ * 桌面状态持久化：窗口、终端、编辑器、音乐选择。
+ * 下次进房间时，那台旧机器还停在你离开时的样子。
+ */
+import type { OutputLine } from './terminal-fs';
+
+const KEY = 'luma.desktop.v1';
+
+export type DesktopState = {
+  open: string[];
+  terminal: { cwd: string; unlocked: boolean; history: string[]; lines: OutputLine[] };
+  editor: { mode: 'html' | 'robot'; html: string; robot: string };
+  music: { trackIndex: number };
+  explorerFolder: string;
+  browserTab: string;
+};
+
+export function emptyDesktop(): DesktopState {
+  return {
+    open: [],
+    terminal: { cwd: '/home/luma', unlocked: false, history: [], lines: [] },
+    editor: { mode: 'html', html: '', robot: '' },
+    music: { trackIndex: 0 },
+    explorerFolder: 'home',
+    browserTab: 'archive',
+  };
+}
+
+function asString(value: unknown, fallback: string): string {
+  return typeof value === 'string' ? value : fallback;
+}
+
+function asBool(value: unknown, fallback: boolean): boolean {
+  return typeof value === 'boolean' ? value : fallback;
+}
+
+function normalize(input: unknown): DesktopState | null {
+  if (!input || typeof input !== 'object') return null;
+  const data = input as Record<string, unknown>;
+  const term = (data.terminal ?? {}) as Record<string, unknown>;
+  const editor = (data.editor ?? {}) as Record<string, unknown>;
+  const music = (data.music ?? {}) as Record<string, unknown>;
+  const lines = Array.isArray(term.lines)
+    ? (term.lines as unknown[])
+      .filter((line): line is OutputLine => Boolean(line) && typeof line === 'object' && typeof (line as OutputLine).text === 'string')
+      .slice(-80)
+      .map((line) => ({ text: line.text, tone: line.tone }))
+    : [];
+  return {
+    open: Array.isArray(data.open) ? (data.open as unknown[]).filter((id): id is string => typeof id === 'string') : [],
+    terminal: {
+      cwd: asString(term.cwd, '/home/luma'),
+      unlocked: asBool(term.unlocked, false),
+      history: Array.isArray(term.history) ? (term.history as unknown[]).filter((h): h is string => typeof h === 'string').slice(0, 60) : [],
+      lines,
+    },
+    editor: {
+      mode: editor.mode === 'robot' ? 'robot' : 'html',
+      html: asString(editor.html, ''),
+      robot: asString(editor.robot, ''),
+    },
+    music: { trackIndex: Math.max(0, Math.floor(Number(music.trackIndex) || 0)) },
+    explorerFolder: asString(data.explorerFolder, 'home'),
+    browserTab: asString(data.browserTab, 'archive'),
+  };
+}
+
+export function loadDesktop(): DesktopState | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(KEY);
+    if (!raw) return null;
+    return normalize(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+export function saveDesktop(state: DesktopState): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(KEY, JSON.stringify(state));
+  } catch {
+    // 隐私模式或写满：忽略，当前会话继续可用
+  }
+}
+
+export function clearDesktop(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(KEY);
+  } catch {
+    // ignore
+  }
+}

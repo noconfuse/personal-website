@@ -18,6 +18,7 @@ import type { RoomCommand } from '@/lib/room-bus';
 import { CLUE_BY_HOTSPOT } from '@/lib/story-clues';
 import { parseArticle } from './article';
 import RoomDesktop from './RoomDesktop';
+import { updateMusicListener } from './music-spatial';
 import {
   POWER_CRITICAL,
   POWER_LOW,
@@ -584,6 +585,8 @@ export default function RoomExperience({
     let frameCount = 0;
     let pickTick = 0;
     const started = performance.now();
+    const forwardVec = new THREE.Vector3();
+    const upVec = new THREE.Vector3(0, 1, 0);
     const loop = (now: number) => {
       const elapsed = (now - started) / 1000;
       const view = viewRef.current;
@@ -592,6 +595,16 @@ export default function RoomExperience({
       // 一点点呼吸感的晃动，让画面不像静止的图
       camera.rotation.y = view.yaw + Math.sin(elapsed * 0.24) * 0.005;
       camera.rotation.x = view.pitch + Math.sin(elapsed * 0.17) * 0.0026;
+
+      // 音乐是电脑位置发出的声源：让听者跟着相机走
+      if (pickTick % 3 === 0) {
+        camera.getWorldDirection(forwardVec);
+        updateMusicListener(
+          { x: camera.position.x, y: camera.position.y, z: camera.position.z },
+          { x: forwardVec.x, y: forwardVec.y, z: forwardVec.z },
+          { x: upVec.x, y: upVec.y, z: upVec.z },
+        );
+      }
 
       room.update(elapsed);
       renderer.render(room.scene, camera);

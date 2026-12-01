@@ -6,7 +6,10 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import type { Locale } from '@/config/site';
-import { getRoomClock } from './room-date';
+import { getRoomClock, getRoomDate } from './room-date';
+import { complete as completeTerminal, promptPath, runCommand, type OutputLine } from './terminal-fs';
+import { loadDesktop, saveDesktop } from './desktop-state';
+import { attachMusic, detachMusic, resumeMusicContext } from './music-spatial';
 import type { RoomState, BoatChoice } from './room-state';
 import { POWER_CRITICAL, applyBoatChoice, canOperateRobot, consumePower, markDiscovered } from './room-state';
 import { parseArticle } from './article';
@@ -460,10 +463,64 @@ export default function RoomDesktop({
   const dragRef = useRef<{ id: AppId; dx: number; dy: number } | null>(null);
   const gutterRef = useRef<HTMLDivElement | null>(null);
   const [terminalInput, setTerminalInput] = useState('');
-  const [terminalLines, setTerminalLines] = useState<string[]>([]);
+  const [terminalLines, setTerminalLines] = useState<OutputLine[]>([]);
+  const [termCwd, setTermCwd] = useState('/home/luma');
+  const [termUnlocked, setTermUnlocked] = useState(false);
+  const [termHistory, setTermHistory] = useState<string[]>([]);
+  const [historyIndex, setHistoryIndex] = useState(-1);
+  const termScrollRef = useRef<HTMLDivElement | null>(null);
   const [cursor, setCursor] = useState({ line: 1, col: 1 });
   const toastTimer = useRef<number | null>(null);
   const currentTrack = tracks[trackIndex] ?? null;
+  const [hydrated, setHydrated] = useState(false);
+
+  /* ---- 关掉电脑时断开音乐链路，避免节点泄漏 ---- */
+  useEffect(() => () => detachMusic(), []);
+
+  /* ---- 恢复上次离开时的桌面：窗口、终端、编辑器、音乐 ---- */
+  useEffect(() => {
+    const saved = loadDesktop();
+    if (saved) {
+      const flags = emptyFlags();
+      for (const id of saved.open) {
+        if (id in flags) flags[id as AppId] = true;
+      }
+      setOpenWindows(flags);
+      const firstOpen = saved.open.find((id) => id in flags) as AppId | undefined;
+      if (firstOpen) setFocused(firstOpen);
+      setTermCwd(saved.terminal.cwd);
+      setTermUnlocked(saved.terminal.unlocked);
+      setTermHistory(saved.terminal.history);
+      setTerminalLines(saved.terminal.lines);
+      setEditorMode(saved.editor.mode);
+      if (saved.editor.html) { setHtmlCode(saved.editor.html); setPreviewHtml(saved.editor.html); }
+      if (saved.editor.robot) setRobotCode(saved.editor.robot);
+      setTrackIndex(saved.music.trackIndex);
+      if (['home', 'music', 'archive', 'log', 'recycle'].includes(saved.explorerFolder)) {
+        setExplorerFolder(saved.explorerFolder as ExplorerFolder);
+      }
+      if (['archive', 'about', 'log'].includes(saved.browserTab)) {
+        setBrowserTab(saved.browserTab as BrowserTab);
+      }
+    }
+    setHydrated(true);
+  }, []);
+
+  /* ---- 操作后写回，下次进来接着用 ---- */
+  useEffect(() => {
+    if (!hydrated) return;
+    const timer = window.setTimeout(() => {
+      saveDesktop({
+        open: (Object.keys(openWindows) as AppId[]).filter((id) => openWindows[id]),
+        terminal: { cwd: termCwd, unlocked: termUnlocked, history: termHistory, lines: terminalLines.slice(-80) },
+        editor: { mode: editorMode, html: htmlCode, robot: robotCode },
+        music: { trackIndex },
+        explorerFolder,
+        browserTab,
+      });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [hydrated, openWindows, termCwd, termUnlocked, termHistory, terminalLines, editorMode, htmlCode, robotCode, trackIndex, explorerFolder, browserTab]);
 
   useEffect(() => {
     const tick = () => setClock(getRoomClock());
@@ -654,6 +711,8 @@ export default function RoomDesktop({
   useEffect(() => {
     const audio = audioRef.current;
     if (!musicOn || !audio || !currentTrack) return;
+    resumeMusicContext();
+    attachMusic(audio);
     audio.load();
     void audio.play().catch(() => {
       setMusicOn(false);
@@ -968,26 +1027,52 @@ export default function RoomDesktop({
     setCursor({ line: lines.length, col: lines[lines.length - 1].length + 1 });
   };
 
+  const pushHistory = (command: string) => {
+    setTermHistory((list) => (list[0] === command ? list : [command, ...list].slice(0, 60)));
+    setHistoryIndex(-1);
+  };
+
+  const browseHistory = (step: 1 | -1) => {
+    if (!termHistory.length) return;
+    const next = Math.min(termHistory.length - 1, Math.max(-1, historyIndex + step));
+    setHistoryIndex(next);
+    setTerminalInput(next === -1 ? '' : termHistory[next]);
+  };
+
+  const termContext = () => ({
+    cwd: termCwd,
+    unlocked: termUnlocked,
+    room: { power: roomState.power, boatVisits: roomState.boatVisits, date: getRoomDate().zh },
+  });
+
   const runTerminal = () => {
     const command = terminalInput.trim();
     if (!command) return;
-    if (command === 'clear') {
-      setTerminalLines([]);
+    const promptLine: OutputLine = { text: `${promptPath(termCwd)} > ${command}`, tone: 'accent' };
+    // 编辑器自己的入口：run 交给上面的预览 / 机器人执行
+    if (command === 'run') {
+      if (editorMode === 'html') runHtml(); else runRobot();
+      setTerminalLines((lines) => [...lines, promptLine, { text: editorMode === 'html' ? 'preview ready on file:///3088' : 'robot script queued', tone: 'ok' as const }].slice(-160));
+      pushHistory(command);
       setTerminalInput('');
       return;
     }
-    let output = '';
-    if (command === 'help') output = 'ls · cat · run · clear · echo';
-    else if (command === 'ls') output = 'index.html   robot.js   README.md';
-    else if (command === 'cat') output = `${fileName} · ${codeLines.length} lines`;
-    else if (command === 'run') {
-      if (editorMode === 'html') runHtml(); else runRobot();
-      output = 'done';
-    } else if (command.startsWith('echo ')) output = command.slice(5);
-    else output = `command not found: ${command}`;
-    setTerminalLines((lines) => [...lines, `$ ${command}`, output].slice(-10));
+    const result = runCommand(command, termContext());
+    if (result.clear) {
+      setTerminalLines([]);
+    } else {
+      setTerminalLines((lines) => [...lines, promptLine, ...result.lines].slice(-160));
+    }
+    if (result.cwd) setTermCwd(result.cwd);
+    if (result.unlocked) setTermUnlocked(true);
+    pushHistory(command);
     setTerminalInput('');
   };
+
+  useEffect(() => {
+    const el = termScrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [terminalLines]);
 
   const editorBody = (
     <div className="vscode">
@@ -1063,19 +1148,34 @@ export default function RoomDesktop({
               <button type="button" className="on">TERMINAL</button>
             </div>
             <div className="vscode-terminal-body">
-              <pre>
-                {terminalLines.length
-                  ? terminalLines.join('\n')
-                  : `3088@room:~/3088$ ${editorMode === 'html' ? 'npm run preview' : 'node robot.js'}\n${editorMode === 'html' ? 'preview ready on file:///3088' : robotOutput || 'waiting for input...'}`}
-              </pre>
+              <div className="vscode-term-scroll" ref={termScrollRef}>
+                {terminalLines.length === 0 ? (
+                  <p className="vscode-term-line dim">Sector07-OS 3.088 · 输入 help 查看命令</p>
+                ) : (
+                  terminalLines.map((line, index) => (
+                    <p key={index} className={`vscode-term-line ${line.tone ?? 'plain'}`}>{line.text}</p>
+                  ))
+                )}
+              </div>
               <label className="vscode-terminal-input">
-                <span>❯</span>
+                <span>{promptPath(termCwd)} &gt;</span>
                 <input
                   value={terminalInput}
                   onChange={(event) => setTerminalInput(event.target.value)}
-                  onKeyDown={(event) => { if (event.key === 'Enter') runTerminal(); }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') runTerminal();
+                    else if (event.key === 'ArrowUp') { event.preventDefault(); browseHistory(1); }
+                    else if (event.key === 'ArrowDown') { event.preventDefault(); browseHistory(-1); }
+                    else if (event.key === 'Tab') {
+                      event.preventDefault();
+                      const next = completeTerminal(terminalInput, termContext());
+                      if (next) setTerminalInput(next);
+                    }
+                  }}
                   placeholder="help"
                   aria-label="terminal"
+                  spellCheck={false}
+                  autoComplete="off"
                 />
               </label>
             </div>
@@ -1147,7 +1247,10 @@ export default function RoomDesktop({
   const musicBody = (
     <div className="win-music">
       <audio
-        ref={audioRef}
+        ref={(el) => {
+          audioRef.current = el;
+          if (el) attachMusic(el);
+        }}
         src={currentTrack?.src}
         preload="metadata"
         onTimeUpdate={(event) => setAudioTime(event.currentTarget.currentTime)}
