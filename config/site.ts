@@ -20,7 +20,7 @@ const zh = {
     ] as ReadonlyArray<readonly [string, string]>,
   },
   brand: {
-    label: '鹿码人 / 独立开发者',
+    label: '鹿码人 · 3088 第七区',
     footer: '© 2025 鹿码人 — MADE WITH CURIOSITY',
   },
   navigation: [
@@ -186,7 +186,7 @@ const en: typeof zh = {
     ] as ReadonlyArray<readonly [string, string]>,
   },
   brand: {
-    label: 'LuMaRen / Indie Developer',
+    label: 'LuMaRen · Sector 07, 3088',
     footer: '© 2025 LuMaRen — MADE WITH CURIOSITY',
   },
   navigation: [

@@ -7,10 +7,12 @@ export function buildMetadata(locale: Locale, path: string, overrides?: { title?
   const config = getSiteConfig(locale);
   const alt = localeAlternates(path);
   const canonical = locale === 'en' ? alt.en : alt.zh;
-  const title = overrides?.title ?? `${config.person.name} — ${config.person.role}`;
+  const title = overrides?.title ?? (locale === 'en'
+    ? 'LuMaRen · Sector 07, 3088 — Works and Notes of an Indie Developer'
+    : '鹿码人 · 3088 第七区 — 独立开发者的作品与手稿');
   const description = overrides?.description ?? (locale === 'en'
-    ? `${config.person.name} — independent developer in Shanghai. 10 years of development: web front-end, game front-end at Ximalaya, now indie. TypeScript, React, Vue, Cocos Creator, Electron, Tauri, AI Agent.`
-    : `${config.person.name} 的个人作品与思考。独立开发者，10 年开发经验（前端 / 游戏 / 独立开发），擅长 TypeScript、React、Vue、Cocos Creator、Electron、Tauri、AI Agent。`);
+    ? 'In 3088, the sea swallowed Sector 07. LuMaRen left behind a sealed room, a caretaker unit P-9, and a room full of archives. Step in and read his works, notes and diary — an indie developer in Shanghai, ten years across web, games and AI agents.'
+    : '3088 年，海水漫过第七区。鹿码人留下一间屋子、一台陪护机 P-9 和满屋档案。翻他的作品、手稿与日记——上海独立开发者，十年 Web / 游戏 / AI Agent。');
   const ogLocale = locale === 'en' ? 'en_US' : 'zh_CN';
 
   return {
