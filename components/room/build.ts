@@ -7,6 +7,8 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { HotspotId } from './copy';
 import type { RoomCanvases } from './textures';
+import type { SceneRunResult } from './scene-descriptors';
+import { createSceneObjectLayer, type SceneObjectLayer } from './scene-objects';
 
 /** 房间尺寸（米） */
 const ROOM = { w: 6.4, h: 2.55, d: 5.2 };
@@ -94,6 +96,11 @@ export type RoomScene = {
   musicAnchor: THREE.Object3D;
   /** 给电脑终端用的受控场景接口 */
   control: RoomControl;
+  /** P-9 生成式改造：把补丁物件叠加到场景里 */
+  custom: {
+    apply: (result: SceneRunResult) => void;
+    clear: () => void;
+  };
   dispose: () => void;
 };
 
@@ -160,6 +167,9 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   scene.background = new THREE.Color(0x0a0806);
   scene.fog = new THREE.FogExp2(0x13100b, 0.075);
   scene.environmentIntensity = 0.3;
+
+  const objectLayer: SceneObjectLayer = createSceneObjectLayer();
+  scene.add(objectLayer.group);
 
   const hotspots: RoomHotspot[] = [];
   const glows: GlowEntry[] = [];
@@ -1435,6 +1445,7 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   function update(elapsed: number) {
     const dt = last < 0 ? 0.016 : Math.min(0.06, elapsed - last);
     last = elapsed;
+    objectLayer.update(elapsed);
 
     // 白炽灯：钨丝接触不良，时不时抖一下
     const flick = 0.8 + 0.12 * Math.sin(elapsed * 6.7) + 0.07 * Math.sin(elapsed * 21.3) + 0.05 * Math.sin(elapsed * 47.1);
@@ -1746,5 +1757,10 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
     });
   }
 
-  return { scene, hotspots, update, setHover, setBoxOpen, setRobotActive, setRobotPowered, setBlackout, setComputerOn, musicAnchor: computer, control, dispose };
+  return {
+    scene, hotspots, update, setHover, setBoxOpen, setRobotActive, setRobotPowered, setBlackout, setComputerOn,
+    musicAnchor: computer, control,
+    custom: { apply: objectLayer.apply, clear: objectLayer.clear },
+    dispose,
+  };
 }

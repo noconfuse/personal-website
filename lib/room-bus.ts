@@ -42,6 +42,8 @@ export type RoomCommand =
   | { type: 'robot.reset' }
   | { type: 'room.light'; level: number }
   | { type: 'room.flicker' }
+  /** P-9 生成的场景代码：先在房间里预览，用户确认后才应用 */
+  | { type: 'room.code'; code: string; note?: string }
   | { type: 'breaker.pulse' }
   | PcCommand;
 

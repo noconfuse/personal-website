@@ -24,6 +24,10 @@ export type RoomContext = {
   food?: number;
   boatVisits?: number;
   shared?: number;
+  /** 当前场景改造的耗电与源码，改位置时要在这一版基础上重写 */
+  sceneDraw?: number;
+  sceneSource?: string;
+  sceneObjects?: Array<{ id?: string; kind?: string; text?: string; color?: string; position?: number[] }>;
   lightLevel?: number;
   /** 顶灯现在最多能到几档：屋里没电就是 0，低电最多 0.3，正常 2 */
   lightMax?: number;
@@ -129,6 +133,7 @@ const ROBOT_RULES: Record<Locale, string> = {
     '- pc_terminal：在终端里敲一条命令，等同于用户自己敲。可用命令：ls、cd、cat、pwd、find、grep、tree、unlock、power、boat、p9、date、whoami、uname、history、clear、echo。',
     '- pc_open_tool：在电脑的浏览器里打开鹿码人的工具站。可选 index（工具索引）、combine（图片合成）、compress（压缩）、dedupe（去重）、crop（裁剪）、resize（改尺寸）、convert（格式转换）、qrcode（二维码）、pdf-stamp（PDF 贴图）、pdf-merge（合并拆分）、pdf-image-convert（图片与 PDF 互转）、watermark（加水印）、remove-watermark（去水印）、signature（电子签名）、background-replace（去背景）。用户说「用一下去背景」「压缩图片」「生成二维码」时用它。你只能把工具打开，不能替用户处理文件，也绝不能说已经处理好了；文件留在那个页面里，不会上传。',
     `- pc_write_program：在电脑上写一个源码文件。可用文件：${PROGRAM_FILE_NAMES.join('、')}。index.html / style.css / data.json / notes.md 直接预览；app.js / robot.js / main.ts 在这台机器上执行；其他语言只保存源码，这台机器没装运行环境，别说已经跑起来了。单次代码最多 ${MAX_PROGRAM_CODE_CHARS} 字符；写不下就分几次调用，先写主体，再往同一个文件补上剩余部分。`,
+    '- room_code：改造房间本身，不是写电脑文件。用户说「加个霓虹灯」「摆个箱子」「放盏灯」「把那个挪一下」「让它闪起来」时必须用它，别拿 pc_write_program 冒充。写一段完整 JS：用 room.text3d(text, {color,size,glow,position,draw,id})、room.box / room.sphere / room.torus / room.light(opts) 造物件，room.add(desc) 添加，room.animate(descOrId, {type,axis,amplitude,speed}) 加动画。position 是 [x,y,z] 米，后墙在 z≈-2.6，房间 x[-3,3] y[0,3] z[-3,3]。draw 是每小时耗电，霓虹灯 0.4、普通摆件 0.1。代码最多 8000 字符，禁止 DOM / fetch / localStorage / import。改位置时按读数里的「当前场景源码」重写整段，保留原来的物件，只改用户说的那一个。调用后只说「写好了，等你看预览」，绝不能说已经装好。',
     '- 写 JavaScript 脚本时只能用这套运行时：robot.turn(角度)、robot.wave()、robot.dance(动作, 秒数)、robot.stopDance()、robot.face(表情, 秒数)、robot.setCore(颜色)、robot.reset()、robot.say(文字)、room.light(0~2)、room.flicker()、log(...)。没有别的 API，不要用 DOM、fetch、setTimeout。',
     '- robot.dance 的动作只能是 groove / bob / spin / shimmy / bow / nod 六个之一，写别的不会动。想连起来就让脚本里连着调几次，每次都带秒数。',
     '- 写 index.html 时要完整：含 <!doctype html>、样式和脚本，能独立打开就有效果。写 Python / C / Java / Go / Rust / TypeScript 这类源码时也要写完整程序，但只说「写好了，放在电脑上」，别声称跑过。',
@@ -199,6 +204,7 @@ const ROBOT_RULES: Record<Locale, string> = {
     '- pc_terminal: run one command in the terminal, exactly as if the visitor typed it. Available: ls, cd, cat, pwd, find, grep, tree, unlock, power, boat, p9, date, whoami, uname, history, clear, echo.',
     '- pc_open_tool: open one of LuMaRen\'s browser tools in the computer\'s browser. Options: index (tool index), combine, compress, dedupe, crop, resize, convert, qrcode, pdf-stamp, pdf-merge, pdf-image-convert, watermark, remove-watermark, signature, background-replace. Use it for "remove the background", "compress this image", "make a QR code". You can only open the tool; you cannot process the visitor\'s files and must never claim you did. The files stay on that page and are never uploaded.',
     `- pc_write_program: write a source file on the computer. Available files: ${PROGRAM_FILE_NAMES.join(', ')}. index.html / style.css / data.json / notes.md preview at once; app.js / robot.js / main.ts execute on this machine; other languages are saved as source only — this machine has no runtime for them, so do not claim they ran. Maximum ${MAX_PROGRAM_CODE_CHARS} characters per call; if it does not fit, split it across calls to the same file — main part first, then append the rest.`,
+    '- room_code: remodel the room itself, not a file on the computer. Use it when the visitor says "add a neon sign", "put a box here", "move that one", "make it blink" — never substitute pc_write_program. Write one complete JS program: room.text3d(text, {color,size,glow,position,draw,id}), room.box / room.sphere / room.torus / room.light(opts), room.add(desc), room.animate(descOrId, {type,axis,amplitude,speed}). position is [x,y,z] in meters; the back wall is around z=-2.6; bounds x[-3,3] y[0,3] z[-3,3]. draw is drain per hour: neon about 0.4, a plain prop 0.1. Max 8000 characters; no DOM, fetch, localStorage or import. When adjusting, rewrite the entire program from the "current scene source" in the readings, keeping the old objects and changing only what was asked. After the call say only "Drafted — take a look at the preview"; never claim it is installed.',
     '- JavaScript scripts only have this runtime: robot.turn(deg), robot.wave(), robot.dance(pattern, seconds), robot.stopDance(), robot.face(face, seconds), robot.setCore(color), robot.reset(), robot.say(text), room.light(0-2), room.flicker(), log(...). No DOM, no fetch, no setTimeout.',
     '- robot.dance patterns are only groove / bob / spin / shimmy / bow / nod. Anything else does nothing.',
     '- index.html must be complete: <!doctype html>, styles and script, works on its own. Python / C / Java / Go / Rust / TypeScript must also be complete programs, but say only "written and saved on the computer" — never claim they ran.',
@@ -319,6 +325,12 @@ function roomContextBlock(room: RoomContext, locale: Locale): string {
     `- ${zh ? '电量' : 'Power'}${c}${power}%${sp}${zh ? '淡水' : 'fresh water'} ${Number(room.water ?? 0).toFixed(1)} L${sp}${zh ? '口粮' : 'rations'} ${Number(room.food ?? 0)}${zh ? ' 份' : ''}`,
     `- ${zh ? '顶灯档位' : 'Lamp level'}${c}${Number(room.lightLevel ?? 0)}${lp}${zh ? '现在最多只能到' : 'max now'} ${Number(room.lightMax ?? 2)}${rp}${sp}${zh ? '陪护机' : 'caretaker'}${c}${room.robotOn ? (zh ? '在线' : 'online') : (zh ? '离线' : 'offline')}`,
     `- ${zh ? '船来访' : 'Boat visits'} ${Number(room.boatVisits ?? 0)}${zh ? ' 次' : ''}${sp}${zh ? '扫码充电' : 'scan charges'} ${Number(room.shared ?? 0)}${zh ? ' 次' : ''}${sp}${zh ? '额外补给' : 'extra supply'}${c}${room.pendingChoice ? (zh ? '待决定' : 'pending') : (zh ? '已处理' : 'handled')}`,
+    `- ${zh ? '房间改造物件耗电' : 'Generated objects draw'}${c}${Number(room.sceneDraw ?? 0).toFixed(2)}${zh ? ' %/小时' : ' %/hour'}`,
+    ...(room.sceneObjects?.length ? [
+      zh ? '## 房间里现在有的改造物件（改位置时照这个来）' : '## Generated objects in the room (use these when adjusting)',
+      ...room.sceneObjects.slice(0, 12).map((item) => `- ${item.id} · ${item.kind}${item.text ? ` · ${item.text}` : ''} · ${item.color ?? ''} · [${(item.position ?? []).join(',')}]`),
+    ] : []),
+    ...(room.sceneSource ? [zh ? '## 当前场景源码（要改就在这一版基础上重写整段）' : '## Current scene source (rewrite the whole thing based on this)', room.sceneSource] : []),
     ...(pc ? [
       musicLine,
       `${zh ? '- 电脑曲库' : '- Computer library'}${c}${Number(pc.tracks ?? 0)}${zh ? ' 首' : ' tracks'}${sp}${zh ? '音量' : 'volume'} ${Number(pc.volume ?? 0)}%`,

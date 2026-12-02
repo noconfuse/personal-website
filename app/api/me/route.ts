@@ -1,9 +1,12 @@
+import { createHash } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { executeTool, getSystemPrompt, roomToolDefinitions, toolDefinitions, type ChatMessage, type ToolDefinition } from '@/lib/ai';
 import { getRobotSystemPrompt, type RoomContext } from '@/lib/robot-prompts';
 import { MESSAGE_TOKEN_BUDGET, RECENT_TOKEN_BUDGET, SUMMARY_TOKEN_BUDGET, estimateTokens, keepRecentByTokens, truncateByTokens } from '@/lib/token-budget';
 import { MAX_PROGRAM_CODE_CHARS, normalizeProgramFile } from '@/lib/program-files';
 import { findToolkitEntry } from '@/lib/toolkit-catalog';
+import { MAX_SCENE_CODE_CHARS } from '@/components/room/scene-descriptors';
+import { storeDel, storeGet, storeIncr, storeSet, storeSetOnce } from '@/lib/shared-store';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -26,9 +29,8 @@ type RateBucket = {
   day: number; dayCount: number;
   charges: TokenCharge[];
 };
-const rateBuckets = new Map<string, RateBucket>();
 /** 同一 IP 同时只允许一个在途请求，防止连点导致重复执行工具 */
-const inFlightIps = new Set<string>();
+const INFLIGHT_TTL_SECONDS = 90;
 const MINUTE_LIMIT = 6;
 const DAY_LIMIT = 60;
 function positiveEnv(name: string, fallback: number): number {
@@ -67,30 +69,50 @@ function sumCharges(bucket: RateBucket, now: number): { hour: number; day: numbe
   return { hour, day };
 }
 
-function getBucket(ip: string): RateBucket {
+function hashedIp(ip: string): string {
+  return createHash('sha256').update(ip).digest('hex').slice(0, 24);
+}
+
+/** 限流账本整体存成一个 JSON；多实例共享，进程重启也不丢 */
+function bucketKey(ip: string): string {
+  return `p9:rate:${hashedIp(ip)}`;
+}
+
+/** 在途锁也别把明文 IP 写进 Redis */
+function inflightKey(ip: string): string {
+  return `p9:inflight:${hashedIp(ip)}`;
+}
+
+async function getBucket(ip: string): Promise<RateBucket> {
   const now = Date.now();
   const minute = Math.floor(now / 60_000);
   const day = Math.floor(now / DAY_MS);
-  let bucket = rateBuckets.get(ip);
-  if (!bucket) {
+  const raw = await storeGet(bucketKey(ip));
+  let bucket: RateBucket;
+  try {
+    const parsed = raw ? JSON.parse(raw) as RateBucket : null;
+    bucket = parsed && Array.isArray(parsed.charges)
+      ? parsed
+      : { minute, minuteCount: 0, day, dayCount: 0, charges: [] };
+  } catch {
     bucket = { minute, minuteCount: 0, day, dayCount: 0, charges: [] };
-    rateBuckets.set(ip, bucket);
   }
   if (bucket.minute !== minute) { bucket.minute = minute; bucket.minuteCount = 0; }
   if (bucket.day !== day) { bucket.day = day; bucket.dayCount = 0; }
   sumCharges(bucket, now);
-  if (rateBuckets.size > 1000) {
-    rateBuckets.forEach((value, key) => {
-      if (value.minute < minute - 2 && value.day < day && value.charges.length === 0) rateBuckets.delete(key);
-    });
-  }
   return bucket;
 }
 
-function rateLimitReason(ip: string): 'minute' | 'day' | null {
-  const bucket = getBucket(ip);
+async function saveBucket(ip: string, bucket: RateBucket): Promise<void> {
+  // 账本里最老的一笔最多 24 小时前，留一天余量给时钟偏差
+  await storeSet(bucketKey(ip), JSON.stringify(bucket), 2 * 24 * 60 * 60);
+}
+
+async function rateLimitReason(ip: string): Promise<'minute' | 'day' | null> {
+  const bucket = await getBucket(ip);
   bucket.minuteCount += 1;
   bucket.dayCount += 1;
+  await saveBucket(ip, bucket);
   if (bucket.dayCount > DAY_LIMIT) return 'day';
   if (bucket.minuteCount > MINUTE_LIMIT) return 'minute';
   return null;
@@ -105,8 +127,8 @@ function billableTokens(prompt: number, completion: number): number {
  * 请求发出前的预检：大上下文别等烧完了才拦。
  * 同时告诉调用方撞的是小时还是日预算，以及最早什么时候恢复。
  */
-function checkTokenBudget(ip: string, extraTokens = 0): { reason: 'hour' | 'day' | null; retryAt: number } {
-  const bucket = getBucket(ip);
+async function checkTokenBudget(ip: string, extraTokens = 0): Promise<{ reason: 'hour' | 'day' | null; retryAt: number }> {
+  const bucket = await getBucket(ip);
   const now = Date.now();
   const usage = sumCharges(bucket, now);
   const hourStart = now - HOUR_MS;
@@ -133,19 +155,20 @@ function budgetError(reason: 'hour' | 'day', retryAt: number, locale: 'zh' | 'en
     : `The hourly token budget is used up. Back around ${time}.`;
 }
 
-function chargeTokens(ip: string, tokens: number): void {
+async function chargeTokens(ip: string, tokens: number): Promise<void> {
   if (!Number.isFinite(tokens) || tokens <= 0) return;
-  getBucket(ip).charges.push({ at: Date.now(), tokens: Math.ceil(tokens) });
+  const bucket = await getBucket(ip);
+  bucket.charges.push({ at: Date.now(), tokens: Math.ceil(tokens) });
+  await saveBucket(ip, bucket);
 }
 
-function acquireSlot(ip: string): boolean {
-  if (inFlightIps.has(ip)) return false;
-  inFlightIps.add(ip);
-  return true;
+/** SET NX：多实例也只有第一个能拿到在途锁 */
+function acquireSlot(ip: string): Promise<boolean> {
+  return storeSetOnce(inflightKey(ip), '1', INFLIGHT_TTL_SECONDS);
 }
 
-function releaseSlot(ip: string): void {
-  inFlightIps.delete(ip);
+function releaseSlot(ip: string): Promise<void> {
+  return storeDel(inflightKey(ip));
 }
 
 function sameOrigin(request: NextRequest): boolean {
@@ -315,10 +338,10 @@ function looksLikeCommand(text: string, locale: 'zh' | 'en'): boolean {
   if (!text) return false;
   if (locale === 'zh') {
     if (/[?？]|吗|什么|多少|几首|哪|怎么|为什么|是不是/.test(text)) return false;
-    return /(放|播|换|关|开|调|写|跑|执行|停|声音|用一下|用下|工具|压缩|去背景|去水印|二维码|合成|裁剪)/.test(text);
+    return /(放|播|换|关|开|调|写|跑|执行|停|声音|用一下|用下|工具|压缩|去背景|去水印|二维码|合成|裁剪|加个|装个|摆个|霓虹|灯牌|装饰|场景|房间|挪|移走|装上|往左|往右)/.test(text);
   }
   if (/[?]|\b(what|which|how|why|is it|does it)\b/i.test(text)) return false;
-  return /\b(play|put on|switch|change|next|prev|stop|turn|shut|open|adjust|write|run|execute|volume|music|tool|compress|background|watermark|qrcode|pdf)\b/i.test(text);
+  return /\b(play|put on|switch|change|next|prev|stop|turn|shut|open|adjust|write|run|execute|volume|music|tool|compress|background|watermark|qrcode|pdf|add|neon|decor|decorate|scene|room|move|shift|install|sign)\b/i.test(text);
 }
 
 type StreamedTurn =
@@ -518,6 +541,12 @@ function roomCommandFor(name: string, argsJson: string): Record<string, unknown>
       const file = normalizeProgramFile(args.file) ?? 'main.py';
       return { type: 'pc.write', file, code, run: args.run !== false };
     }
+    case 'room_code': {
+      const code = typeof args.code === 'string' ? args.code : '';
+      if (!code.trim() || code.length > MAX_SCENE_CODE_CHARS) return null;
+      const note = typeof args.note === 'string' ? args.note.slice(0, 80) : undefined;
+      return { type: 'room.code', code, note };
+    }
     default: return null;
   }
 }
@@ -540,26 +569,30 @@ export async function POST(request: NextRequest) {
 
   const locale: 'zh' | 'en' = body.locale === 'en' ? 'en' : 'zh';
   const ip = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'anonymous';
-  const limitReason = rateLimitReason(ip);
+  const limitReason = await rateLimitReason(ip);
   if (limitReason) {
     const error = locale === 'zh'
       ? (limitReason === 'minute' ? '说太快啦，缓一分钟再聊。' : '今天聊得够多啦，让我歇会儿——明天再来找我。')
       : (limitReason === 'minute' ? 'Slow down a bit — try again in a minute.' : 'That is enough for today. Come back tomorrow.');
     return Response.json({ error }, { status: 429 });
   }
-  if (inFlightIps.has(ip)) {
+  // 在途锁放在校验前，拿不到就直接 409；拿到后所有提前返回都要记得释放
+  if (!await acquireSlot(ip)) {
     return Response.json({
       error: locale === 'zh' ? '上一条还没答完，等我说完再问。' : 'Still answering the last one. Please wait.',
     }, { status: 409 });
   }
+  const earlyRelease = async () => { await releaseSlot(ip); };
 
   const history = sanitizeMessages(body.messages);
   if (history.length === 0 || history[history.length - 1].role !== 'user') {
+    await earlyRelease();
     return Response.json({ error: locale === 'zh' ? '缺少有效的对话内容' : 'No valid message to answer.' }, { status: 400 });
   }
 
   const totalTokens = history.reduce((sum, msg) => sum + estimateTokens(msg.content), 0);
   if (totalTokens > RECENT_TOKEN_BUDGET * 2) {
+    await earlyRelease();
     return Response.json({
       error: locale === 'zh' ? '这次对话太长了，开个新对话继续聊吧。' : 'This conversation is too long. Please start a new one.',
     }, { status: 413 });
@@ -577,11 +610,11 @@ export async function POST(request: NextRequest) {
 
   // 输入按权重折算后做预检，避免超大上下文一口气吃完预算
   const promptTokens = estimateTokens(systemPrompt) + estimateTokens(compactSummary) + totalTokens;
-  const budget = checkTokenBudget(ip, Math.ceil(promptTokens * INPUT_TOKEN_WEIGHT));
+  const budget = await checkTokenBudget(ip, Math.ceil(promptTokens * INPUT_TOKEN_WEIGHT));
   if (budget.reason) {
+    await earlyRelease();
     return Response.json({ error: budgetError(budget.reason, budget.retryAt, locale) }, { status: 429 });
   }
-  acquireSlot(ip);
 
   const tools = persona === 'robot' ? roomToolDefinitions : toolDefinitions;
   const roomCommands: Record<string, unknown>[] = [];
@@ -590,12 +623,11 @@ export async function POST(request: NextRequest) {
   const commandIntent = persona === 'robot' && looksLikeCommand(lastUser, locale);
 
   // 流结束、抛错、客户端中途断开，都要把同一 IP 的槽位还回去
-  let slotReleased = false;
   let closed = false;
+  let releasePromise: Promise<void> | null = null;
   const releaseSlotOnce = () => {
-    if (slotReleased) return;
-    slotReleased = true;
-    releaseSlot(ip);
+    if (!releasePromise) releasePromise = releaseSlot(ip);
+    return releasePromise;
   };
 
   // 头已经发出去以后不能再改 HTTP 状态码，所以下面用 SSE 里的 __error 报失败。
@@ -612,7 +644,7 @@ export async function POST(request: NextRequest) {
         // eslint-disable-next-line no-constant-condition
         while (true) {
           // 上一轮可能刚把额度用完，别再开一轮烧钱
-          const roundBudget = checkTokenBudget(ip);
+          const roundBudget = await checkTokenBudget(ip);
           if (roundBudget.reason) {
             send({ __error: budgetError(roundBudget.reason, roundBudget.retryAt, locale) });
             break;
@@ -635,7 +667,7 @@ export async function POST(request: NextRequest) {
           }
           // 上游给了真实用量就按真实用量折算；没给至少把输出文字算上，别白嫖
           const used = turn.usage.prompt + turn.usage.completion;
-          chargeTokens(ip, used > 0 ? billableTokens(turn.usage.prompt, turn.usage.completion) : estimateTokens(turn.content));
+          await chargeTokens(ip, used > 0 ? billableTokens(turn.usage.prompt, turn.usage.completion) : estimateTokens(turn.content));
 
           if (turn.toolCalls.length && round < MAX_TOOL_ROUNDS) {
             // 工具真的调用了，之前缓冲的开场白可以放出来
@@ -655,10 +687,10 @@ export async function POST(request: NextRequest) {
                 if (command) {
                   roomCommands.push(command);
                   send({ __roomCommand: command });
-                } else if (call.function.name.startsWith('pc_')) {
+                } else if (call.function.name.startsWith('pc_') || call.function.name === 'room_code') {
                   // 参数被截断或格式不对：这一条指令根本没执行，不能让模型接着说「写好了」
                   brokenPcCall = true;
-                  console.error('[api/me] invalid pc command arguments:', call.function.name, call.function.arguments.slice(0, 200));
+                  console.error('[api/me] invalid command arguments:', call.function.name, call.function.arguments.slice(0, 200));
                 }
               }
             }
@@ -706,12 +738,12 @@ export async function POST(request: NextRequest) {
           controller.close();
           closed = true;
         }
-        releaseSlotOnce();
+        await releaseSlotOnce();
       }
     },
-    cancel() {
+    async cancel() {
       closed = true;
-      releaseSlotOnce();
+      await releaseSlotOnce();
     },
   });
 

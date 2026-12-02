@@ -10,6 +10,8 @@ import { getRoomDate } from './room-date';
 import { getMusicState } from './music-player';
 import { getComputerPower } from './computer-power';
 import { canReachComputer } from './pc-link';
+import { getLayoutState, layoutDraw } from './room-layout';
+import { MAX_SCENE_CODE_CHARS } from './scene-descriptors';
 
 export type LocalizedText = { zh: string; en: string };
 export type RoomLogKind = 'day' | 'boat' | 'choice' | 'power' | 'robot';
@@ -61,6 +63,12 @@ export type RoomState = {
   shared: number;
   /** 距离下一次船还有几天 */
   daysSinceBoat: number;
+  /** 房间的坐标串：分享出去后，别人打开链接就是一次信号 */
+  beacon: string;
+  /** 被外人循着坐标找到过多少次（服务端计数，按 IP 去重） */
+  outsideSignals: number;
+  /** 留下的作品数：手稿、程序、换过的风格都算 */
+  works: number;
   /** 顶灯当前档位，0~2 */
   lightLevel: number;
   /** 陪护机是否开机 */
@@ -77,6 +85,8 @@ export type RoomState = {
 };
 
 const STORAGE_KEY = 'luma.room.state.v1';
+/** 与 /api/signal 的 token 校验保持一致 */
+const TOKEN_PATTERN = /^[a-zA-Z0-9_-]{8,64}$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** 低于这个值：顶灯只能开到微光 */
 export const POWER_LOW = 12;
@@ -150,6 +160,17 @@ function prependEvent(events: RoomEvent[], entry: RoomEvent): RoomEvent[] {
   return [entry, ...events].slice(0, MAX_EVENTS);
 }
 
+/** 生成房间坐标：8 位以上的随机串，符合 /api/signal 的 token 格式 */
+function createBeacon(): string {
+  const bytes = new Uint8Array(12);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return `p9-${Array.from(bytes, (byte) => byte.toString(36).padStart(2, '0')).join('')}`;
+}
+
 function createInitialState(): RoomState {
   const today = getRoomDate();
   return {
@@ -163,6 +184,9 @@ function createInitialState(): RoomState {
     shared: 2,
     // 让下一次翻日就能见到船；屋里的故事从「船刚走」开始
     daysSinceBoat: 0,
+    beacon: createBeacon(),
+    outsideSignals: 0,
+    works: 0,
     lightLevel: 1,
     robotOn: false,
     pendingChoice: { day: today.key },
@@ -249,6 +273,13 @@ function normalize(input: unknown): RoomState | null {
     boatVisits: Math.max(INITIAL_BOAT_VISITS, Math.floor(Number(data.boatVisits) || 0)),
     shared: Math.max(0, Math.floor(Number(data.shared) || 0)),
     daysSinceBoat: clamp(Math.floor(Number(data.daysSinceBoat) || 0), 0, 2),
+    // 旧存档没有坐标：补一个，不影响原有剧情进度
+    beacon: typeof (data as { beacon?: unknown }).beacon === 'string'
+      && TOKEN_PATTERN.test((data as { beacon: string }).beacon)
+      ? (data as { beacon: string }).beacon
+      : createBeacon(),
+    outsideSignals: Math.max(0, Math.floor(Number((data as { outsideSignals?: unknown }).outsideSignals) || 0)),
+    works: Math.max(0, Math.floor(Number((data as { works?: unknown }).works) || 0)),
     lightLevel: clamp(Number(data.lightLevel) || 0, 0, 2),
     robotOn: Boolean(data.robotOn),
     pendingChoice: data.pendingChoice && typeof data.pendingChoice.day === 'string' ? { day: data.pendingChoice.day } : null,
@@ -355,7 +386,7 @@ export function syncRoomDay(now: Date = new Date()): void {
 }
 
 function advanceOneDay(state: RoomState, day: string): RoomState {
-  const drain = round(1.2 + (state.lightLevel > 0 ? state.lightLevel * 0.4 : 0) + (state.robotOn ? 1.4 : 0));
+  const drain = round(1.2 + (state.lightLevel > 0 ? state.lightLevel * 0.4 : 0) + (state.robotOn ? 1.4 : 0) + layoutDraw() * 24);
   let next: RoomState = {
     ...state,
     water: round(Math.max(0, state.water - 1.5)),
@@ -438,6 +469,59 @@ export function recordSignal(): void {
   });
 }
 
+/**
+ * 房主打开页面时把服务端的信号数读回来。
+ * 只认增长——服务端去重后计数只会上升，本地取最大值可避免多标签页互相覆盖。
+ */
+export function recordOutsideSignals(count: number): void {
+  if (!loaded || !Number.isFinite(count) || count <= 0) return;
+  const value = Math.floor(count);
+  if (value <= snapshot.outsideSignals) return;
+  const gained = value - snapshot.outsideSignals;
+  const added = Math.max(0, Math.min(100 - snapshot.power, gained * 10));
+  commit({
+    ...snapshot,
+    outsideSignals: value,
+    power: round(snapshot.power + added),
+    logs: prependLog(snapshot.logs, log(
+      getRoomDate().key,
+      'choice',
+      { zh: '有人循着坐标来过', en: 'Someone followed the coordinates' },
+      {
+        zh: `屋外有人打开了这间屋子的链接，共 ${value} 次。配电箱回电 ${round(added)}%。`,
+        en: `Someone outside opened this room's link — ${value} times so far. The breaker returned ${round(added)}% power.`,
+      },
+    )),
+  });
+  if (gained > 0) window.dispatchEvent(new CustomEvent('room:signal-gained', { detail: { gained, total: value } }));
+}
+
+/**
+ * 记下一件作品（手稿、程序、场景改造）。
+ * 创造本身不发电——物件反而通过 draw 增加耗电；只有船和真正的外界访客会回电。
+ * key 用来去重——同一个程序反复写不算新作品。
+ */
+export function recordWork(key: string, detail: LocalizedText): void {
+  if (!loaded || !key) return;
+  const marker = `work:${key}`;
+  if (snapshot.world.discovered.includes(marker)) return;
+  const works = snapshot.works + 1;
+  commit({
+    ...snapshot,
+    works,
+    world: {
+      ...snapshot.world,
+      discovered: [...snapshot.world.discovered, marker].slice(0, 40),
+    },
+    logs: prependLog(snapshot.logs, log(
+      getRoomDate().key,
+      'choice',
+      { zh: '屋里多了一样东西', en: 'Something new in the room' },
+      detail,
+    )),
+  });
+}
+
 export function maxLightLevel(): number {
   if (snapshot.power <= POWER_CRITICAL) return 0;
   if (snapshot.power <= POWER_LOW) return 0.3;
@@ -475,7 +559,7 @@ export function consumePower(amount: number, reason?: LocalizedText): void {
 export function tickPowerUsage(): void {
   if (!loaded) return;
   const state = snapshot;
-  const idle = 0.04 + state.lightLevel * 0.05 + (state.robotOn ? 0.08 : 0);
+  const idle = 0.04 + state.lightLevel * 0.05 + (state.robotOn ? 0.08 : 0) + layoutDraw() / 120;
   const clampedLight = Math.min(state.lightLevel, maxLightLevel());
   const next = {
     ...state,
@@ -576,6 +660,15 @@ export type RoomContext = {
   food: number;
   boatVisits: number;
   shared: number;
+  /** 外人循着坐标来过多少次 */
+  outsideSignals: number;
+  /** 留下的作品数 */
+  works: number;
+  /** 玩家让 P-9 加进屋里的物件每小时耗电 */
+  sceneDraw: number;
+  /** 当前场景改造的源码与物件清单，P-9 改位置时要在这一版基础上重写 */
+  sceneSource?: string;
+  sceneObjects?: Array<{ id: string; kind: string; text?: string; color?: string; position: number[] }>;
   lightLevel: number;
   /** 顶灯现在最多能到几档：没电是 0，低电 0.3，正常 2 */
   lightMax: number;
@@ -603,6 +696,8 @@ export type RoomContext = {
 /** 给 P-9 的对话上下文：只摘最近几条，避免把提示词撑长 */
 export function getRoomContext(locale: 'zh' | 'en'): RoomContext {
   const state = snapshot;
+  const layout = getLayoutState();
+  const active = layout.versions.find((item) => item.id === layout.activeId) ?? null;
   const older = state.events.slice(8);
   const counts = new Map<string, number>();
   older.forEach((event) => {
@@ -623,6 +718,17 @@ export function getRoomContext(locale: 'zh' | 'en'): RoomContext {
     food: state.food,
     boatVisits: state.boatVisits,
     shared: state.shared,
+    outsideSignals: state.outsideSignals,
+    works: state.works,
+    sceneDraw: round(layoutDraw()),
+    sceneSource: active?.source.slice(0, MAX_SCENE_CODE_CHARS),
+    sceneObjects: active?.objects.slice(0, 20).map((item) => ({
+      id: item.id,
+      kind: item.kind,
+      text: item.text,
+      color: item.color,
+      position: item.position,
+    })),
     lightLevel: state.lightLevel,
     lightMax: maxLightLevel(),
     robotOn: state.robotOn,

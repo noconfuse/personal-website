@@ -77,7 +77,8 @@ export type RoomCopy = {
     stove: { heading: string; body: string; log: string };
     window: { heading: string; body: string; sighting: string; darkSighting: string; marks: string };
     ladder: { heading: string; body: string; note: string };
-    breaker: { heading: string; body: string; note: string; signal: string; signalDone: string; signalCancel: string; qrAlt: string };
+    breaker: { heading: string; body: string; note: string; signal: string; signalDone: string; signalCancel: string; qrAlt: string; beacon: string; beaconHint: string; beaconDone: string; beaconFail: string };
+    scene: { open: string; preview: string; apply: string; cancel: string; undo: string; source: string; objects: string; empty: string; applied: string; error: string; hint: string };
     floodMark: { heading: string; body: string; note: string };
   };
 };
@@ -306,6 +307,23 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
         signalDone: '已充电 12%。',
         signalCancel: '没有充电。',
         qrAlt: '公众号二维码',
+        beacon: '复制屋子的坐标',
+        beaconHint: '把它发给别人。有人循着坐标打开这间屋子，配电箱就记住一次。',
+        beaconDone: '坐标已复制。发出去吧。',
+        beaconFail: '复制失败——换用浏览器的地址栏复制吧。',
+      },
+      scene: {
+        open: '看看屋子里的改造',
+        preview: 'P-9 写好了改造代码',
+        apply: '装进屋里',
+        cancel: '不要了',
+        undo: '退回上一版',
+        source: '这次写的代码',
+        objects: '会加进来的物件',
+        empty: '屋里还没有加装任何东西。',
+        applied: '装好了。你看一眼，不满意就让它再改。',
+        error: '这段代码没能跑起来：',
+        hint: '所有改造都只是先预览；你点头才会真的留在房间里。',
       },
       floodMark: {
         heading: '门左侧框上的旧水痕',
@@ -537,6 +555,23 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
         signalDone: 'Charged 12%.',
         signalCancel: 'No charge.',
         qrAlt: 'Official account QR code',
+        beacon: 'Copy this room’s coordinates',
+        beaconHint: 'Send it to someone. When they open the room through it, the breaker remembers.',
+        beaconDone: 'Coordinates copied. Go send them.',
+        beaconFail: 'Could not copy — use the address bar instead.',
+      },
+      scene: {
+        open: 'See the room changes',
+        preview: 'P-9 drafted a room change',
+        apply: 'Install it',
+        cancel: 'Discard',
+        undo: 'Back to previous',
+        source: 'Code from this draft',
+        objects: 'Objects to be added',
+        empty: 'Nothing has been added to the room yet.',
+        applied: 'Installed. Take a look — ask for another pass if it is wrong.',
+        error: 'This code did not run:',
+        hint: 'Every change is only a preview until you accept it.',
       },
       floodMark: {
         heading: 'Old water marks on the left doorframe',

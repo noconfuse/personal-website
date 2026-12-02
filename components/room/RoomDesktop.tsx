@@ -23,7 +23,7 @@ import {
   useMusic,
 } from './music-player';
 import type { RoomState, BoatChoice } from './room-state';
-import { POWER_CRITICAL, applyBoatChoice, canOperateRobot, markDiscovered } from './room-state';
+import { POWER_CRITICAL, applyBoatChoice, canOperateRobot, markDiscovered, recordWork } from './room-state';
 import { parseArticle } from './article';
 import { subscribePcCommands } from './pc-bus';
 import { drainComputer, isComputerDead, useComputerPower } from './computer-power';
@@ -1854,6 +1854,11 @@ export default function RoomDesktop({
         const code = command.code;
         setCode(def.id, code);
         openFile(def.id);
+        // 第一次写成这个文件算一件作品；之后重写不重复计数
+        recordWork(`program:${name}`, {
+          zh: `在电脑上写好了 ${name}。`,
+          en: `Wrote ${name} on the computer.`,
+        });
         if (def.run === 'preview') {
           if (def.view === 'html') setPreviewHtml(code);
           else setAssetPreview(code);

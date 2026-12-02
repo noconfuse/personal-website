@@ -1,6 +1,7 @@
 import { getItem, getItems } from '@/lib/content';
 import { getSiteConfig, type Locale } from '@/config/site';
 import { MAX_PROGRAM_CODE_CHARS, PROGRAM_FILES, PROGRAM_FILE_NAMES, normalizeProgramFile } from '@/lib/program-files';
+import { MAX_SCENE_CODE_CHARS } from '@/components/room/scene-descriptors';
 import { TOOLKIT_INDEX, TOOLKIT_TOOLS, findToolkitEntry, toolkitLabel } from '@/lib/toolkit-catalog';
 
 // P-9 的提示词全部在 lib/robot-prompts.ts；这里只保留通用对话（鹿码人）的提示词和工具定义
@@ -269,6 +270,21 @@ export const roomToolDefinitions: ToolDefinition[] = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'room_code',
+      description: `改造房间本身：用户说「加个霓虹灯」「摆个箱子」「放盏灯」「把刚才那个挪一下」「让它闪起来」时调用。写一段完整 JS，用受限 room API 创建对象，再交给房间预览；用户确认后才会真正加进场景。可用：room.text3d(text, {color,size,glow,position,draw,id}) 做霓虹文字；room.box({width,height,depth,color,position,rotation,scale,draw,id}) / room.sphere({radius,color,position,draw,id}) / room.torus({radius,tube,color,position,draw,id}) 做几何体；room.light({color,intensity,position,draw,id}) 做灯；room.add(desc) 添加；room.animate(descOrId, {type:'float'|'spin'|'pulse'|'flicker', axis:'x'|'y'|'z', amplitude, speed}) 做动画。position 是 [x,y,z] 米，屋子范围 x[-3,3] y[0,3] z[-3,3]，墙在 z=-2.6 附近。每个物件 draw 是每小时耗电，霓虹灯约 0.4，普通摆件 0.1。例子：const sign = room.text3d('3088', {color:'#ff4d6d', position:[-1.2,1.6,-2.4]}); room.add(sign); room.animate(sign, {type:'flicker', speed:1.2})。禁止 fetch/DOM/localStorage/import，代码最多 ${MAX_SCENE_CODE_CHARS} 字符。只会先预览，不要说已经装好了。`,
+      parameters: {
+        type: 'object',
+        properties: {
+          code: { type: 'string', description: '完整的场景 JS 代码' },
+          note: { type: 'string', description: '一句话说明这次改了什么' },
+        },
+        required: ['code'],
+      },
+    },
+  },
 ];
 
 export const toolDefinitions: ToolDefinition[] = [
@@ -315,7 +331,7 @@ export function executeTool(name: string, argsJson: string, locale: Locale = 'zh
   let args: {
     slug?: string; query?: string; level?: number; x?: number; z?: number; degrees?: number;
     app?: string; action?: string; track?: number; command?: string; file?: string; code?: string; run?: boolean;
-    pattern?: string; seconds?: number; face?: string; tool?: string;
+    pattern?: string; seconds?: number; face?: string; tool?: string; note?: string;
   };
   try {
     args = JSON.parse(argsJson || '{}');
@@ -417,6 +433,19 @@ export function executeTool(name: string, argsJson: string, locale: Locale = 'zh
     }
     if (def.run === 'source') return `${label} written and saved on the computer; this machine cannot run it yet.`;
     return `${label} written, ${args.run === false ? 'not run yet' : 'open the computer to see the result'}.`;
+  }
+
+  if (name === 'room_code') {
+    const code = String(args.code ?? '');
+    if (!code.trim()) return '错误：没有场景代码。';
+    if (code.length > MAX_SCENE_CODE_CHARS) {
+      return locale === 'zh'
+        ? `错误：场景代码 ${code.length} 字符，超过 ${MAX_SCENE_CODE_CHARS} 上限，什么都没加。请精简后重试。`
+        : `Error: ${code.length} characters exceeds the ${MAX_SCENE_CODE_CHARS}-character scene limit; nothing was added. Please retry with shorter code.`;
+    }
+    return locale === 'zh'
+      ? '场景改动写好了，已经送到屋里预览。等用户点头才会真的装上去，不要说已经完成。'
+      : 'The room change is drafted and sent for preview. It is not installed until the user confirms; do not claim it is done.';
   }
 
   if (name === 'get_project_detail') {
