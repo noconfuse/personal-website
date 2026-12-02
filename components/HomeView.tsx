@@ -29,6 +29,7 @@ export function HomePage({ locale }: { locale: Locale }) {
       description: String(item.description ?? ''),
       readingTime: String(item.readingTime ?? ''),
       tags: item.tags,
+      category: String(item.category ?? ''),
       content: full ? full.content : '',
     };
   });

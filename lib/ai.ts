@@ -1,6 +1,7 @@
 import { getItem, getItems } from '@/lib/content';
 import { getSiteConfig, type Locale } from '@/config/site';
 import { MAX_PROGRAM_CODE_CHARS, PROGRAM_FILES, PROGRAM_FILE_NAMES, normalizeProgramFile } from '@/lib/program-files';
+import { TOOLKIT_INDEX, TOOLKIT_TOOLS, findToolkitEntry, toolkitLabel } from '@/lib/toolkit-catalog';
 
 // P-9 的提示词全部在 lib/robot-prompts.ts；这里只保留通用对话（鹿码人）的提示词和工具定义
 export { getRobotSystemPrompt, type RoomContext } from '@/lib/robot-prompts';
@@ -241,6 +242,20 @@ export const roomToolDefinitions: ToolDefinition[] = [
   {
     type: 'function',
     function: {
+      name: 'pc_open_tool',
+      description: `在屋里那台电脑的浏览器里打开鹿码人的工具站，用户说「用一下去背景」「压缩图片」「生成二维码」时调用。可选值：index=工具索引，${TOOLKIT_TOOLS.map((tool) => `${tool.id}=${tool.name}`).join('，')}。只能打开工具，不能替用户处理文件：文件处理留在工具站的浏览器里完成。`,
+      parameters: {
+        type: 'object',
+        properties: {
+          tool: { type: 'string', description: `工具短名：index 或 ${TOOLKIT_TOOLS.map((tool) => tool.id).join(' / ')}` },
+        },
+        required: ['tool'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'pc_write_program',
       description: `在电脑上写一个源码文件，写完立刻出现在编辑器里。可用文件：${PROGRAM_FILE_NAMES.join('、')}。index.html / style.css / data.json / notes.md 会直接预览；app.js / robot.js / main.ts 会在这台机器上执行并把输出放到编辑器旁边；其他语言只保存源码，这台机器没装对应运行环境，不要声称已经跑起来了。用户说「写个程序」「写个 Python 脚本」「做个网页」「让机器人动起来」时调用。代码要完整、能独立运行，不要写片段。单次 code 最多 ${MAX_PROGRAM_CODE_CHARS} 个字符；超过就分成几次调用，先写主体，再往同一个文件里补上剩余部分。`,
       parameters: {
@@ -300,7 +315,7 @@ export function executeTool(name: string, argsJson: string, locale: Locale = 'zh
   let args: {
     slug?: string; query?: string; level?: number; x?: number; z?: number; degrees?: number;
     app?: string; action?: string; track?: number; command?: string; file?: string; code?: string; run?: boolean;
-    pattern?: string; seconds?: number; face?: string;
+    pattern?: string; seconds?: number; face?: string; tool?: string;
   };
   try {
     args = JSON.parse(argsJson || '{}');
@@ -371,6 +386,17 @@ export function executeTool(name: string, argsJson: string, locale: Locale = 'zh
   if (name === 'pc_terminal') {
     if (!String(args.command ?? '').trim()) return '错误：缺少 command 参数。';
     return '命令记下了，点桌上的电脑能看到结果。';
+  }
+  if (name === 'pc_open_tool') {
+    const entry = findToolkitEntry(args.tool);
+    if (!entry) {
+      return locale === 'zh'
+        ? `错误：没有这个工具。可选：${TOOLKIT_INDEX.name}或${TOOLKIT_TOOLS.map((tool) => tool.name).join('、')}。`
+        : `Error: no such tool. Options: ${[TOOLKIT_INDEX.nameEn, ...TOOLKIT_TOOLS.map((tool) => tool.nameEn)].join(', ')}.`;
+    }
+    return locale === 'zh'
+      ? `「${toolkitLabel(entry, 'zh')}」在电脑的浏览器里打开了，文件处理留在那个页面里。`
+      : `${toolkitLabel(entry, 'en')} is open in the computer's browser; files stay in that page.`;
   }
   if (name === 'pc_write_program') {
     const code = String(args.code ?? '');

@@ -63,6 +63,8 @@ export type RoomPost = {
   description: string;
   readingTime: string;
   tags: string[];
+  /** frontmatter 里的 type：只区分「手稿」和「技术笔记」两组 */
+  category?: string;
   content: string;
 };
 
@@ -342,7 +344,7 @@ export default function RoomExperience({
 
       // 机器人操作电脑立刻生效，但不抢画面：桌面一直挂着，只是平时把画面藏起来，
       // 所以开应用、跑终端、写程序当场就执行，用户点开电脑时直接看到结果。
-      if (command.type === 'pc.open' || command.type === 'pc.write' || command.type === 'pc.terminal') {
+      if (command.type === 'pc.open' || command.type === 'pc.write' || command.type === 'pc.terminal' || command.type === 'pc.openTool') {
         if (!computerOnRef.current) applyComputerPower(true);
         emitPcCommand(command);
         if (command.type === 'pc.write') {
@@ -812,6 +814,8 @@ export default function RoomExperience({
       const h = window.innerHeight;
       renderer.setSize(w, h, false);
       camera.aspect = w / h;
+      // 竖屏水平视野太窄：放宽垂直 fov，别让顶灯糊满屏、屋里的东西缩成一小块
+      camera.fov = camera.aspect < 0.85 ? 48 + (0.85 - camera.aspect) * 42 : 48;
       camera.updateProjectionMatrix();
     };
     resize();
@@ -1014,9 +1018,13 @@ export default function RoomExperience({
               </div>
             </dl>
             <p className="room-panel-lead">{roomState.power <= POWER_CRITICAL ? panels.robot.deadBody : panels.robot.body}</p>
-            {roomState.power > POWER_CRITICAL && (
+            {roomState.power > POWER_CRITICAL && robotOn ? (
               <div className="room-actions">
                 <button className="room-btn primary" type="button" onClick={talkToRobot}>{panels.robot.talk} ↗</button>
+              </div>
+            ) : (
+              <div className="room-actions">
+                <span className="room-status-off">{panels.robot.statusOff}</span>
               </div>
             )}
           </>
@@ -1079,6 +1087,11 @@ export default function RoomExperience({
         );
       case 'shelf': {
         const post = postIndex !== null ? posts[postIndex] : null;
+        const indexed = posts.map((item, index) => ({ item, index }));
+        const groups = [
+          { title: panels.shelf.listTitle, entries: indexed.filter(({ item }) => item.category !== 'tech') },
+          { title: panels.shelf.techTitle, entries: indexed.filter(({ item }) => item.category === 'tech') },
+        ];
         return (
           <>
             <h2>{panels.shelf.heading}</h2>
@@ -1104,18 +1117,22 @@ export default function RoomExperience({
                   <p className="room-panel-note">{panels.shelf.empty}</p>
                 ) : (
                   <>
-                    <p className="room-panel-note">{panels.shelf.listTitle} · {posts.length}</p>
-                    <ul className="room-works room-works-btn">
-                      {posts.map((item, index) => (
-                        <li key={`${item.title}-${index}`}>
-                          <button type="button" onClick={() => setPostIndex(index)}>
-                            <span>{pad(index + 1)}</span>
-                            <strong>{item.title}</strong>
-                            <em>{item.date.slice(0, 7)}</em>
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
+                    {groups.map((group) => group.entries.length === 0 ? null : (
+                      <div key={group.title}>
+                        <p className="room-panel-note">{group.title} · {group.entries.length}</p>
+                        <ul className="room-works room-works-btn">
+                          {group.entries.map(({ item, index }) => (
+                            <li key={`${item.title}-${index}`}>
+                              <button type="button" onClick={() => setPostIndex(index)}>
+                                <span>{pad(index + 1)}</span>
+                                <strong>{item.title}</strong>
+                                <em>{item.date.slice(0, 7)}</em>
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ))}
                   </>
                 )}
                 <p className="room-tucked">{panels.shelf.tucked}</p>
@@ -1158,7 +1175,7 @@ export default function RoomExperience({
                 <div className="room-evidence-cards">
                   {[
                     ['2056', '2.0 L'],
-                    ['2094', '1.5 L'],
+                    ['2094', '1.8 L'],
                     ['3088', '1.5 L'],
                   ].map(([year, amount]) => (
                     <div key={year}>
@@ -1304,12 +1321,26 @@ export default function RoomExperience({
               <em>{copy.hover}</em>
             </div>
           )}
+          {!open && <div className="room-mobile-hint mono">{copy.hud.hint}</div>}
           {robotOn && robotLine && !open && roomState.power > POWER_CRITICAL && (
             <div className="room-robot-line mono" role="status">
               <i aria-hidden="true" />
               <span>{robotLine}</span>
               <button type="button" onClick={talkToRobot}>{panels.robot.talk} ↗</button>
             </div>
+          )}
+          {!open && (
+            <button
+              className="room-mobile-chat"
+              type="button"
+              onClick={() => {
+                if (!robotOn) { setAskRobotOn(true); return; }
+                talkToRobot();
+              }}
+            >
+              <i aria-hidden="true" />
+              {robotOn ? (locale === 'zh' ? '和 P-9 说话' : 'Talk to P-9') : (locale === 'zh' ? '唤醒 P-9' : 'Wake P-9')}
+            </button>
           )}
           {askRobotOn && (
             <div className="room-confirm" role="dialog" aria-modal="true" aria-label={copy.hud.robotConfirm}>

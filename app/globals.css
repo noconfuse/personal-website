@@ -96,7 +96,7 @@ button{font:inherit;color:inherit}
 .room-chat .chat-chip{border-color:rgba(127,227,192,.22);border-radius:3px;background:rgba(10,26,28,.7);color:#9fc4cc;font:400 11px/1.4 var(--mono)}
 .room-chat .chat-chip:hover:not(:disabled){background:rgba(127,227,192,.14);border-color:#7fe3c0;color:#eafff6;transform:none}
 .room-chat .chat-input-row{padding:12px 14px;border-top:1px solid rgba(127,227,192,.18);background:rgba(6,14,17,.9)}
-.room-chat .chat-input{border-color:rgba(127,227,192,.22);border-radius:3px;background:rgba(4,10,12,.9);color:#d8eee8;font:400 13px/1.6 var(--mono)}
+.room-chat .chat-input{min-height:46px;border-color:rgba(127,227,192,.22);border-radius:3px;background:rgba(4,10,12,.9);color:#d8eee8;font:400 13px/1.6 var(--mono)}
 .room-chat .chat-input::placeholder{color:#55736f}
 .room-chat .chat-input:focus{border-color:#7fe3c0}
 .room-chat .chat-send{border-color:rgba(127,227,192,.35);border-radius:3px;background:rgba(127,227,192,.16);color:#cdf3e2;font:500 11px/1 var(--mono);letter-spacing:.1em;padding:11px 14px}
@@ -127,6 +127,8 @@ html[data-room='on'] .chat-fab-wrap{z-index:260}
 /* P-9 的对话也用右下角这个固定位置：贴着机器人太挡视线 */
 .room-root{position:fixed;inset:0;z-index:200;overflow:hidden;background:#04060a;color:#cfe3e8;font-family:var(--mono);overscroll-behavior:none;touch-action:none;-webkit-user-select:none;user-select:none;cursor:grab}
 .room-root.dragging{cursor:grabbing}
+/* 竖屏下机器人热点会被裁到画面外，留一个固定入口，不然手机上根本找不到对话 */
+.room-mobile-chat,.room-mobile-hint{display:none}
 .room-canvas{position:absolute;inset:0;display:block;width:100%;height:100%}
 .room-lens{position:absolute;inset:0;z-index:5;pointer-events:none;background:radial-gradient(120% 95% at 50% 46%,rgba(0,0,0,0) 42%,rgba(0,0,0,.68) 100%);box-shadow:inset 0 0 170px rgba(0,0,0,.62)}
 .room-lens:after{content:'';position:absolute;inset:0;opacity:.5;background:repeating-linear-gradient(180deg,rgba(4,8,10,.28) 0 1px,rgba(0,0,0,0) 1px 3px)}
@@ -251,6 +253,8 @@ html[data-room='on'] .chat-fab-wrap{z-index:260}
 .room-btn:hover{border-color:#7fe3c0;background:rgba(18,42,36,.72);color:#eafff6}
 .room-btn.primary{border-color:#7fe3c0;background:#7fe3c0;color:#04140e;font-weight:700}
 .room-btn.primary:hover{background:#d8ffb0;border-color:#d8ffb0}
+.room-status-off{display:inline-flex;align-items:center;gap:8px;padding:12px 19px;border:1px solid rgba(255,255,255,.12);border-radius:3px;background:rgba(255,255,255,.03);color:#7f8c90;font:500 11px/1.4 var(--mono);letter-spacing:.12em;text-transform:uppercase}
+.room-status-off::before{content:"";width:6px;height:6px;flex:0 0 auto;border-radius:50%;background:#6b7679}
 .room-hud-tools{display:flex;align-items:center;gap:16px;min-width:0}
 .room-hud-hint{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .room-hud>span:first-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -489,6 +493,7 @@ html[data-room='on'] .chat-fab-wrap{z-index:260}
 .folder-glyph.music{background:linear-gradient(135deg,#ff8ac2,#7c5cff);color:#fff}
 .folder-glyph.archive{background:linear-gradient(135deg,#8fd3ff,#3f8fd8);color:#fff}
 .folder-glyph.log{background:#e7ebef;color:#2f5f8a}
+.folder-glyph.tools{background:linear-gradient(135deg,#c4f0d4,#57b894);color:#0b3b2c}
 .folder-glyph.recycle{background:#dde6ea;color:#4a6572}
 .win-explorer-empty{grid-column:1/-1;color:#6b7280;font:400 12px/1.6 "Segoe UI",system-ui,sans-serif}
 /* Edge 风格浏览器 */
@@ -678,6 +683,11 @@ html[data-room='on'] .chat-fab-wrap{z-index:260}
   .room-lock-slots span{width:44px;height:56px;font-size:22px}
   .room-diary li{grid-template-columns:44px 1fr;gap:10px}
   .room-hud-hint{display:none}
+  .room-mobile-chat{position:absolute;right:14px;bottom:14px;z-index:9;display:flex;align-items:center;gap:8px;min-height:40px;padding:9px 14px;border:1px solid rgba(127,227,192,.5);border-radius:999px;background:rgba(6,20,20,.9);color:#cdf3e2;font:500 11px/1 var(--mono);letter-spacing:.1em;cursor:pointer;box-shadow:0 0 24px rgba(40,110,95,.32)}
+  .room-mobile-chat i{width:7px;height:7px;flex-shrink:0;border-radius:50%;background:#7fe3c0;box-shadow:0 0 10px rgba(127,227,192,.8)}
+  body:has(.chat-fab-panel) .room-mobile-chat{display:none}
+  .room-mobile-hint{position:absolute;left:50%;bottom:124px;z-index:7;transform:translateX(-50%);max-width:88vw;padding:7px 11px;border:1px solid rgba(127,227,192,.2);border-radius:3px;background:rgba(4,10,12,.62);color:rgba(180,215,215,.72);font-size:9px;letter-spacing:.08em;white-space:nowrap;pointer-events:none;animation:room-fade .3s ease}
+  .room-root:has(.room-prompt) .room-mobile-hint{display:none}
   .room-prompt{bottom:74px;max-width:88vw;padding:10px 13px;font-size:10px;white-space:normal}
   .room-robot-line{left:12px;bottom:134px;max-width:calc(100vw - 24px);padding:9px 10px;font-size:10px;gap:8px}
   .room-robot-line button{font-size:9px;padding:5px 7px}
@@ -713,5 +723,14 @@ html[data-room='on'] .chat-fab-wrap{z-index:260}
   .win-quick,.win-notice{right:8px;bottom:48px;width:min(320px,94vw)}
   .win-toast{max-width:90vw;text-align:center}
   .win-browser-body{padding:14px 15px}
+}
+/* 窄屏 HUD：原来一行塞六个元素会互相压字，改成两行 */
+@media(max-width:480px){
+  .room-hud{flex-wrap:wrap;gap:5px 10px;padding:10px 12px}
+  .room-hud>span:first-child{flex:1 1 auto}
+  .room-hud-tools{flex:1 1 100%;flex-wrap:wrap;align-items:center;gap:6px 12px;min-width:0}
+  .room-hud .room-hud-hint,.room-hud .room-music-chip{display:none}
+  .room-count{font-size:9px}
+  .room-sound,.room-lang{padding:5px 8px;font-size:9px}
 }
 @media(prefers-reduced-motion:reduce){.room-prompt i{animation:none}}

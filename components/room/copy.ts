@@ -48,7 +48,7 @@ export type RoomCopy = {
       choiceTitle: string; choiceHint: string;
       choices: { keep: string; chargeRoom: string; chargeRobot: string };
     };
-    robot: { heading: string; model: string; maker: string; body: string; deadBody: string; talk: string; wake: string; noPower: string; offline: string };
+    robot: { heading: string; model: string; maker: string; body: string; deadBody: string; talk: string; wake: string; noPower: string; offline: string; statusOff: string };
     notice: { heading: string; masthead: string; body: string[]; note: string };
     calendar: { heading: string; note: string };
     toilet: { heading: string; body: string; note: string };
@@ -58,7 +58,7 @@ export type RoomCopy = {
     poster: { heading: string; body: string };
     farm: { heading: string; note: string; tasks: FarmTask[] };
     door: { heading: string; body: string };
-    shelf: { heading: string; body: string; listTitle: string; back: string; empty: string; tucked: string };
+    shelf: { heading: string; body: string; listTitle: string; techTitle: string; back: string; empty: string; tucked: string };
     diary: { heading: string; byline: string; entries: DiaryEntry[]; lastPage: string };
     box: {
       heading: string;
@@ -172,7 +172,7 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
         },
       },
       robot: {
-        heading: '报废的陪护机',
+        heading: '半报废的陪护机',
         model: '陪护型 P-9',
         maker: '合众智造 · 出厂编号 3088-P9-0417',
         body: '它下半身埋在废铜烂铁里，右臂断了。胸腔那盏小灯还亮着，一亮一亮，像还认得人。它说它还能回答问题。',
@@ -181,6 +181,7 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
         wake: '系统开启。我在。',
         noPower: '电量太低。P-9 没有醒来。',
         offline: 'P-9 没有开机。',
+        statusOff: '已关闭',
       },
       notice: {
         heading: '请勿饮用海水',
@@ -242,6 +243,7 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
         heading: '墙角的铁架',
         body: '上层还剩一点物资：盐、电池、几罐看不清标签的东西。下层压着一沓写过的纸，被水汽泡软了，字还认得出。',
         listTitle: '压在下面的手稿',
+        techTitle: '夹在中间的技术笔记',
         back: '把手稿放回去',
         empty: '纸都黏成一坨了，揭不开。',
         tucked: '铁架最里面，还压着一小包白糖，封着口，上面写着「等生日」。',
@@ -253,7 +255,7 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
           { date: '03.02', text: '今天把第三层水培架搭好了。种子是去年那批，但愿能发芽。' },
           { date: '03.19', text: '楼上又搬走两户。走之前留了一桶水，没要东西。' },
           { date: '04.11', text: '补给船迟了六天。报纸说海又涨了。我把水桶搬到了屋顶。' },
-          { date: '04.30', text: '陪护机不说话了。它躺在废铁里，胸腔还亮着，像是在等我。' },
+          { date: '04.30', text: '陪护机的下半身陷在废铁里，剩个上半身还能说话。胸腔那盏灯还亮着，像是在等我。' },
           { date: '05.08', text: '该记的都记在这本里了。如果哪天我记不动了，翻到最后一页。' },
         ],
         lastPage: '最后一页只写了一行：编号最后四位。记得住，就不会忘。',
@@ -273,7 +275,7 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
           '最上面是一枚旧钥匙，用麻绳拴着。门后第三根钢梁下面那把，原来在这里。',
           '下面压着一张照片：三个人站在屋顶上，在下雨。背面写着「3088 · 雨来得晚」。',
           '照片下面压着一张工作证：鹿码人，独立开发者 / 全栈工程师。证件照被水泡掉了一半。',
-          '工作证下面压着几张配给卡：2056 年写着 2.0 L，2094 年改成 1.5 L，3088 年的那张还是 1.5 L，数字被人反复描过。',
+          '工作证下面压着几张配给卡：2056 年写着 2.0 L，2094 年降到 1.8 L，3088 年的那张只剩 1.5 L，数字被人反复描过。',
           '最底下是一张对折的纸，字迹很用力：「如果有一天你打开这个箱子，说明你还在。水、电池、种子，你都可以用。别客气，也别一个人待太久。」',
           '纸的背面还有一行小字：「找我的话，写邮件。我还在做东西。」',
         ],
@@ -401,7 +403,7 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
         },
       },
       robot: {
-        heading: 'A caretaker unit, scrapped',
+        heading: 'A half-scrapped caretaker unit',
         model: 'Caretaker type P-9',
         maker: 'HEZHONG INDUSTRIES · SERIAL 3088-P9-0417',
         body: 'Its lower half is buried in scrap. The right arm is gone. One small light still pulses in its chest, on and off, as if it still recognises people. It says it can still answer questions.',
@@ -410,6 +412,7 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
         wake: 'System online. I am here.',
         noPower: 'Power too low. P-9 did not wake.',
         offline: 'P-9 is not powered on.',
+        statusOff: 'Powered off',
       },
       notice: {
         heading: 'DO NOT DRINK SEAWATER',
@@ -471,6 +474,7 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
         heading: 'A steel rack in the corner',
         body: 'A little is left on the top shelf: salt, cells, a few tins with illegible labels. Underneath sits a stack of written pages — swollen with damp, but the words still read.',
         listTitle: 'Manuscripts underneath',
+        techTitle: 'Technical notes in between',
         back: 'Put it back',
         empty: 'The pages have fused into one block.',
         tucked: 'Tucked at the very back of the rack: a small packet of white sugar, still sealed. Written on it: "for a birthday".',
@@ -482,7 +486,7 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
           { date: '03.02', text: 'Finished the third growing rack today. The seed is last year’s. Let it sprout, please.' },
           { date: '03.19', text: 'Two more households left upstairs. They left a barrel of water and would not take anything.' },
           { date: '04.11', text: 'The supply boat was six days late. The paper says the sea rose again. I moved the barrels to the roof.' },
-          { date: '04.30', text: 'The caretaker unit stopped talking. It lies in the scrap, chest still lit, as if waiting for me.' },
+          { date: '04.30', text: 'The caretaker is stuck in the scrap up to its waist. Only the top half still talks. The light in its chest is still on, as if waiting for me.' },
           { date: '05.08', text: 'It is all written down here now. If the day comes when I cannot write, turn to the last page.' },
         ],
         lastPage: 'The last page holds one line: the final four digits of the serial. Hold on to them and you will not forget.',
@@ -502,7 +506,7 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
           'On top, an old key on a hemp cord. So this is the one from behind the third steel beam.',
           'Under it, a photograph: three people on a rooftop, in the rain. On the back: "3088 · the rain came late".',
           'Beneath the photo, a work badge: LuMaRen, independent developer and full-stack engineer. Half of the portrait has dissolved in water.',
-          'Under the badge, several ration cards: 2056 reads 2.0 L, 2094 reads 1.5 L, and the 3088 card still reads 1.5 L — the numbers traced over many times.',
+          'Under the badge, several ration cards: 2056 reads 2.0 L, 2094 drops to 1.8 L, and the 3088 card is down to 1.5 L — the numbers traced over many times.',
           'At the bottom, a sheet of paper folded in two, the writing pressed hard: "If you have opened this box, then you are still here. Water, batteries, seeds — all of it is yours. Do not be polite. And do not stay alone too long."',
           'On the back of the sheet, smaller: "If you want to find me, write an email. I am still making things."',
         ],

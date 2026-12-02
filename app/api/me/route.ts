@@ -3,6 +3,7 @@ import { executeTool, getSystemPrompt, roomToolDefinitions, toolDefinitions, typ
 import { getRobotSystemPrompt, type RoomContext } from '@/lib/robot-prompts';
 import { MESSAGE_TOKEN_BUDGET, RECENT_TOKEN_BUDGET, SUMMARY_TOKEN_BUDGET, estimateTokens, keepRecentByTokens, truncateByTokens } from '@/lib/token-budget';
 import { MAX_PROGRAM_CODE_CHARS, normalizeProgramFile } from '@/lib/program-files';
+import { findToolkitEntry } from '@/lib/toolkit-catalog';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -314,10 +315,10 @@ function looksLikeCommand(text: string, locale: 'zh' | 'en'): boolean {
   if (!text) return false;
   if (locale === 'zh') {
     if (/[?？]|吗|什么|多少|几首|哪|怎么|为什么|是不是/.test(text)) return false;
-    return /(放|播|换|关|开|调|写|跑|执行|停|声音)/.test(text);
+    return /(放|播|换|关|开|调|写|跑|执行|停|声音|用一下|用下|工具|压缩|去背景|去水印|二维码|合成|裁剪)/.test(text);
   }
   if (/[?]|\b(what|which|how|why|is it|does it)\b/i.test(text)) return false;
-  return /\b(play|put on|switch|change|next|prev|stop|turn|shut|open|adjust|write|run|execute|volume|music)\b/i.test(text);
+  return /\b(play|put on|switch|change|next|prev|stop|turn|shut|open|adjust|write|run|execute|volume|music|tool|compress|background|watermark|qrcode|pdf)\b/i.test(text);
 }
 
 type StreamedTurn =
@@ -505,6 +506,10 @@ function roomCommandFor(name: string, argsJson: string): Record<string, unknown>
     case 'pc_terminal': {
       const command = str('command');
       return command ? { type: 'pc.terminal', command } : null;
+    }
+    case 'pc_open_tool': {
+      const tool = str('tool');
+      return findToolkitEntry(tool) ? { type: 'pc.openTool', tool } : null;
     }
     case 'pc_write_program': {
       const code = typeof args.code === 'string' ? args.code : '';

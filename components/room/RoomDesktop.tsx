@@ -39,6 +39,7 @@ import {
   type ProgramFileId,
   type ProgramFileName,
 } from '@/lib/program-files';
+import { TOOLKIT_TOOLS, findToolkitEntry, toolkitLabel, toolkitUrl } from '@/lib/toolkit-catalog';
 
 type Work = { title: string; year: string; description: string; tags: string[]; link?: string; github?: string; content?: string };
 type Post = { title: string; date: string; description: string; readingTime: string; tags: string[]; content: string };
@@ -46,7 +47,7 @@ type Profile = { intro: string; facts: ReadonlyArray<readonly [string, string]> 
 
 type AppId = 'explorer' | 'browser' | 'editor' | 'cocos' | 'trae' | 'codex' | 'robot' | 'mines' | 'music' | 'web';
 type GlyphName = AppId | 'pc' | 'recycle';
-type BrowserTab = 'archive' | 'about' | 'log';
+type BrowserTab = 'archive' | 'about' | 'log' | 'tools';
 type EditorMode = ProgramFileId;
 type ExplorerFolder = 'home' | 'music' | 'archive' | 'log' | 'recycle';
 type Cell = { mine: boolean; revealed: boolean; flagged: boolean; adjacent: number };
@@ -185,7 +186,7 @@ const uiText = {
     contextUndo: '撤销', contextCopy: '复制', contextPaste: '粘贴', contextSelectAll: '全选', refreshed: '桌面已刷新。',
     quick: '快速设置', notice: '通知', wifi: '网络', volume: '音量', brightness: '亮度',
     airplane: '飞行模式', powerSave: '节电模式', bluetooth: '蓝牙', project: '投影', allSettings: '所有设置',
-    folderHome: '主页', folderMusic: '音乐', folderArchive: '档案', folderLog: '日志', folderRecycle: '回收站',
+    folderHome: '主页', folderMusic: '音乐', folderArchive: '档案', folderLog: '日志', folderTools: '工具', folderRecycle: '回收站',
     emptyRecycle: '回收站是空的。3088 年没有东西可扔。', noNotice: '没有新通知。船还没来。',
     webNote: '如果站点禁止被嵌入，这里会显示空白；那是站点本身的限制，不是房间断网。',
     pcNoApp: '这台机器上没有这个程序。',
@@ -218,7 +219,7 @@ const uiText = {
     contextUndo: 'Undo', contextCopy: 'Copy', contextPaste: 'Paste', contextSelectAll: 'Select all', refreshed: 'Desktop refreshed.',
     quick: 'Quick settings', notice: 'Notifications', wifi: 'Network', volume: 'Volume', brightness: 'Brightness',
     airplane: 'Airplane mode', powerSave: 'Power saver', bluetooth: 'Bluetooth', project: 'Cast', allSettings: 'All settings',
-    folderHome: 'Home', folderMusic: 'Music', folderArchive: 'Archive', folderLog: 'Log', folderRecycle: 'Recycle Bin',
+    folderHome: 'Home', folderMusic: 'Music', folderArchive: 'Archive', folderLog: 'Log', folderTools: 'Tools', folderRecycle: 'Recycle Bin',
     emptyRecycle: 'The recycle bin is empty. There is nothing to throw away in 3088.', noNotice: 'No new notifications. The boat has not come yet.',
     webNote: 'If the site refuses to be embedded, this frame stays blank. That is the site’s rule, not the room’s network.',
     pcNoApp: 'There is no such program on this machine.',
@@ -572,7 +573,7 @@ export default function RoomDesktop({
       if (['home', 'music', 'archive', 'log', 'recycle'].includes(saved.explorerFolder)) {
         setExplorerFolder(saved.explorerFolder as ExplorerFolder);
       }
-      if (['archive', 'about', 'log'].includes(saved.browserTab)) {
+      if (['archive', 'about', 'log', 'tools'].includes(saved.browserTab)) {
         setBrowserTab(saved.browserTab as BrowserTab);
       }
       // 窗口回到离开时的位置；换了更小的屏幕就拉回可视范围
@@ -979,7 +980,11 @@ export default function RoomDesktop({
       archive: locale === 'zh' ? '档案' : 'ARCHIVE',
       about: locale === 'zh' ? '关于' : 'ABOUT',
       log: locale === 'zh' ? '日志' : 'LOG',
+      tools: locale === 'zh' ? '工具' : 'TOOLS',
     },
+    toolsIntro: locale === 'zh'
+      ? '鹿码人的 Toolkit。点开就在浏览器里处理，文件不会上传。'
+      : 'LuMaRen’s Toolkit. Everything runs in the browser; files never leave it.',
     works: locale === 'zh' ? '残存作品档案' : 'Surviving work archive',
     notes: locale === 'zh' ? '压在铁架下的手稿' : 'Manuscripts under the rack',
     unit: locale === 'zh' ? '件' : 'items',
@@ -1010,7 +1015,7 @@ export default function RoomDesktop({
   const browserBody = (
     <div className="win-browser">
       <div className="win-browser-tabs">
-        {(['archive', 'about', 'log'] as BrowserTab[]).map((tab) => (
+        {(['archive', 'about', 'log', 'tools'] as BrowserTab[]).map((tab) => (
           <button key={tab} type="button" className={browserTab === tab ? 'on' : ''} onClick={() => switchBrowserTab(tab)}>
             {copy.tabs[tab]}
           </button>
@@ -1061,6 +1066,24 @@ export default function RoomDesktop({
                 ))}
               </ul>
             )}
+          </>
+        ) : browserTab === 'tools' ? (
+          <>
+            <p className="room-panel-lead">{copy.toolsIntro}</p>
+            <ul className="room-works room-works-btn">
+              {TOOLKIT_TOOLS.map((tool, index) => (
+                <li key={tool.id}>
+                  <button
+                    type="button"
+                    onClick={() => { drainComputer(0.05); openWeb(toolkitUrl(tool), toolkitLabel(tool, locale)); }}
+                  >
+                    <span>{pad(index + 1)}</span>
+                    <strong>{toolkitLabel(tool, locale)}</strong>
+                    <em>{tool.href.split('/')[2]}</em>
+                  </button>
+                </li>
+              ))}
+            </ul>
           </>
         ) : browserTab === 'about' ? (
           <>
@@ -1593,6 +1616,7 @@ export default function RoomDesktop({
               <button type="button" onClick={() => openExplorer('music')}><i className="folder-glyph music">♪</i><span>{t.folderMusic}</span></button>
               <button type="button" onClick={() => openBrowserTab('archive')}><i className="folder-glyph archive">▣</i><span>{t.folderArchive}</span></button>
               <button type="button" onClick={() => openBrowserTab('log')}><i className="folder-glyph log">≡</i><span>{t.folderLog}</span></button>
+              <button type="button" onClick={() => openBrowserTab('tools')}><i className="folder-glyph tools">✦</i><span>{t.folderTools}</span></button>
               <button type="button" onClick={() => openExplorer('recycle')}><i className="folder-glyph recycle">▤</i><span>{t.folderRecycle}</span></button>
             </>
           ) : explorerFolder === 'music' ? (
@@ -1816,6 +1840,12 @@ export default function RoomDesktop({
       case 'pc.terminal':
         executeCommand(command.command);
         break;
+      case 'pc.openTool': {
+        const entry = findToolkitEntry(command.tool);
+        if (!entry) { notify(t.pcNoApp); break; }
+        openWeb(toolkitUrl(entry), toolkitLabel(entry, locale));
+        break;
+      }
       case 'pc.write': {
         if (!canOperateRobot()) { notify(t.lowPower); return; }
         const name = normalizeProgramFile(command.file);

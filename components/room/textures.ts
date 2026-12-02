@@ -991,7 +991,7 @@ function rationCardsCanvas(): HTMLCanvasElement {
   const { canvas, g } = paperBase(260, 190, '#d6cdb2');
   const cards = [
     { year: '2056', amount: '2.0 L', y: 18 },
-    { year: '2094', amount: '1.5 L', y: 72 },
+    { year: '2094', amount: '1.8 L', y: 72 },
     { year: '3088', amount: '1.5 L', y: 126 },
   ];
   for (const card of cards) {
@@ -1166,7 +1166,7 @@ function calendarCanvas(): HTMLCanvasElement {
   g.fillText(`${roomDate.year} · ${String(roomDate.month).padStart(2, '0')}`, 28, 62);
   g.fillStyle = '#8fb4c0';
   g.font = mono(400, 15);
-  g.fillText('SEA LEVEL +61.0 m', 28, 88);
+  g.fillText('SEA LEVEL +0.7 m / MO', 28, 88);
 
   g.font = mono(500, 16);
   g.fillStyle = '#3a4a44';

@@ -23,6 +23,8 @@ export type PcCommand =
   | { type: 'pc.shutdown' }
   /** 在电脑的终端里跑一条命令，和用户手敲等价 */
   | { type: 'pc.terminal'; command: string }
+  /** 在电脑的浏览器里打开工具站里的某个工具 */
+  | { type: 'pc.openTool'; tool: string }
   /** 写一个源码文件：能跑的当场跑，跑不了的保存好等用户自己处理 */
   | { type: 'pc.write'; file: string; code: string; run?: boolean }
   /** 在桌面右下角弹一句提示 */
