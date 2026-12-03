@@ -19,6 +19,7 @@ import { isPcCommand } from '@/lib/room-bus';
 import { clearPcQueue, emitPcCommand } from './pc-bus';
 import { CLUE_BY_HOTSPOT } from '@/lib/story-clues';
 import { parseArticle } from './article';
+import ArticleBlocks from './ArticleBlocks';
 import RoomDesktop from './RoomDesktop';
 import { disposeMusic, getMusicState, loadTracks, next as nextMusic, pause as pauseMusic, play as playMusic, prev as prevMusic, setMusicSink, setVolume as setMusicVolume, useMusicPlaying, useMusicTitle } from './music-player';
 import { attachListener, bindMusicSource, disposeSpatialAudio, resumeAudio, setAudioMuted } from './spatial-audio';
@@ -53,6 +54,7 @@ import type { SceneRunResult } from './scene-descriptors';
 
 /** 电脑里能翻的作品 */
 export type RoomWork = {
+  slug: string;
   title: string;
   year: string;
   description: string;
@@ -65,6 +67,7 @@ export type RoomWork = {
 
 /** 铁架下压着的手稿，就是原来的杂记 */
 export type RoomPost = {
+  slug: string;
   title: string;
   date: string;
   description: string;
@@ -1161,13 +1164,16 @@ export default function RoomExperience({
                 </button>
                 <p className="room-article-meta">{post.date} · {post.readingTime}</p>
                 <div className="room-article">
-                  {parseArticle(post.content).map((block, index) => {
-                    if (block.kind === 'h') return <h3 key={index}>{block.text}</h3>;
-                    if (block.kind === 'quote') return <blockquote key={index}>{block.text}</blockquote>;
-                    if (block.kind === 'li') return <p className="room-article-item" key={index}>{block.text}</p>;
-                    return <p key={index}>{block.text}</p>;
-                  })}
+                  <ArticleBlocks blocks={parseArticle(post.content)} />
                 </div>
+                <Link
+                  className="room-article-link"
+                  href={locale === 'en' ? `/en/posts/${post.slug}` : `/posts/${post.slug}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {locale === 'zh' ? '在浏览器里打开这篇 ↗' : 'Open this note in a new tab ↗'}
+                </Link>
               </>
             ) : (
               <>

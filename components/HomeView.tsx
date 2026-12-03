@@ -11,6 +11,7 @@ export function HomePage({ locale }: { locale: Locale }) {
   const works: RoomWork[] = getItems('project', locale).map((item) => {
     const full = getItem('project', item.slug, locale);
     return {
+      slug: item.slug,
       title: String(item.title),
       year: item.date.slice(0, 4),
       description: String(item.description ?? ''),
@@ -24,6 +25,7 @@ export function HomePage({ locale }: { locale: Locale }) {
   const posts: RoomPost[] = getItems('post', locale).map((item) => {
     const full = getItem('post', item.slug, locale);
     return {
+      slug: item.slug,
       title: String(item.title),
       date: item.date,
       description: String(item.description ?? ''),

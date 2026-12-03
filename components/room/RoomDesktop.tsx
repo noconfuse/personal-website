@@ -25,6 +25,7 @@ import {
 import type { RoomState, BoatChoice } from './room-state';
 import { POWER_CRITICAL, applyBoatChoice, canOperateRobot, markDiscovered, recordWork } from './room-state';
 import { parseArticle } from './article';
+import ArticleBlocks from './ArticleBlocks';
 import { subscribePcCommands } from './pc-bus';
 import { drainComputer, isComputerDead, useComputerPower } from './computer-power';
 import { canReachComputer, setAirplane, setBluetooth, usePcLink } from './pc-link';
@@ -1104,12 +1105,7 @@ export default function RoomDesktop({
                 <button className="room-back" type="button" onClick={() => setWorkIndex(null)}>← {copy.back}</button>
                 {article.length > 0 ? (
                   <div className="room-article">
-                    {article.map((block, index) => {
-                      if (block.kind === 'h') return <h3 key={index}>{block.text}</h3>;
-                      if (block.kind === 'quote') return <blockquote key={index}>{block.text}</blockquote>;
-                      if (block.kind === 'li') return <p className="room-article-item" key={index}>{block.text}</p>;
-                      return <p key={index}>{block.text}</p>;
-                    })}
+                    <ArticleBlocks blocks={article} />
                   </div>
                 ) : (
                   <p className="room-panel-lead">{work.description}</p>
@@ -1130,12 +1126,7 @@ export default function RoomDesktop({
                 <button className="room-back" type="button" onClick={() => setPostIndex(null)}>← {copy.back}</button>
                 <p className="room-article-meta">{post.date} · {post.readingTime}</p>
                 <div className="room-article">
-                  {parseArticle(post.content).map((block, index) => {
-                    if (block.kind === 'h') return <h3 key={index}>{block.text}</h3>;
-                    if (block.kind === 'quote') return <blockquote key={index}>{block.text}</blockquote>;
-                    if (block.kind === 'li') return <p className="room-article-item" key={index}>{block.text}</p>;
-                    return <p key={index}>{block.text}</p>;
-                  })}
+                  <ArticleBlocks blocks={parseArticle(post.content)} />
                 </div>
               </>
             );
