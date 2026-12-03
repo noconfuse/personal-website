@@ -42,7 +42,7 @@ export type RoomCommand =
   | { type: 'robot.reset' }
   | { type: 'room.light'; level: number }
   | { type: 'room.flicker' }
-  /** P-9 生成的场景代码：先在房间里预览，用户确认后才应用 */
+  /** P-9 生成的场景补丁：在当前布局上直接应用，可在改造面板撤销 */
   | { type: 'room.code'; code: string; note?: string }
   | { type: 'breaker.pulse' }
   | PcCommand;

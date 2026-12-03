@@ -7,8 +7,48 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { HotspotId } from './copy';
 import type { RoomCanvases } from './textures';
-import type { SceneRunResult } from './scene-descriptors';
+import type {
+  FixedStyleTarget, LampBeam, LampMaterial, LampShape, SceneFixedEdit, SceneLampEdit, SceneMood, SceneRunResult,
+} from './scene-descriptors';
 import { createSceneObjectLayer, type SceneObjectLayer } from './scene-objects';
+
+/**
+ * 整体氛围预设：只调背景、雾、环境光和墙面泛光，不换贴图也不动故事。
+ * 数值都收敛在屋内，断电时仍由 setBlackout 接管主灯。
+ */
+const MOODS: Record<SceneMood, {
+  background: number; fog: number; fogDensity: number;
+  ambient: number; ambientStrength: number;
+  hemiSky: number; hemiGround: number; hemiStrength: number;
+  bulb: number; key: number; lampStrength: number;
+  wash: number; washStrength: number;
+}> = {
+  default: {
+    background: 0x0a0806, fog: 0x13100b, fogDensity: 0.075,
+    ambient: 0x453d33, ambientStrength: 1, hemiSky: 0x6a5f4c, hemiGround: 0x120f0a, hemiStrength: 1,
+    bulb: 0xffb877, key: 0xffc48f, lampStrength: 1, wash: 0x000000, washStrength: 0,
+  },
+  ktv: {
+    background: 0x090314, fog: 0x1a0a2e, fogDensity: 0.11,
+    ambient: 0x2b1652, ambientStrength: 0.72, hemiSky: 0x4a1d78, hemiGround: 0x07020f, hemiStrength: 0.68,
+    bulb: 0xff4fd8, key: 0x6ce8ff, lampStrength: 0.62, wash: 0x3a0f66, washStrength: 0.24,
+  },
+  night: {
+    background: 0x03070d, fog: 0x0a1824, fogDensity: 0.095,
+    ambient: 0x1d3040, ambientStrength: 0.7, hemiSky: 0x2a4a63, hemiGround: 0x05090e, hemiStrength: 0.66,
+    bulb: 0x8fb8d8, key: 0x7fa6c8, lampStrength: 0.55, wash: 0x0a2338, washStrength: 0.16,
+  },
+  warm: {
+    background: 0x0d0804, fog: 0x24160b, fogDensity: 0.07,
+    ambient: 0x59402a, ambientStrength: 1.15, hemiSky: 0x8a6540, hemiGround: 0x1c1108, hemiStrength: 1.1,
+    bulb: 0xffc98a, key: 0xffb265, lampStrength: 1.12, wash: 0x3a1d08, washStrength: 0.12,
+  },
+  cold: {
+    background: 0x06090b, fog: 0x111c20, fogDensity: 0.085,
+    ambient: 0x33454a, ambientStrength: 0.88, hemiSky: 0x5a7378, hemiGround: 0x0a1012, hemiStrength: 0.9,
+    bulb: 0xc8e8f0, key: 0xa9d5e2, lampStrength: 0.9, wash: 0x0e2b30, washStrength: 0.14,
+  },
+};
 
 /** 房间尺寸（米） */
 const ROOM = { w: 6.4, h: 2.55, d: 5.2 };
@@ -203,6 +243,7 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   let faceSignatureCache = '';
   let coreOverride: THREE.Color | null = null;
   let lightLevel = 1;
+  let currentMood: SceneMood = 'default';
   let flickerUntil = 0;
   let breakerPulse = 0;
   let breakerLed: THREE.MeshStandardMaterial | null = null;
@@ -256,9 +297,16 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
     metalness: 0.03,
   });
 
+  // 四面墙各自一份材质：P-9 刷墙时只改目标那一面，不连带其它墙
+  const wallFaceMats = {
+    right: wallMat.clone(),
+    left: wallMat.clone(),
+    front: wallMat.clone(),
+    back: wallMat.clone(),
+  };
   const shell = new THREE.Mesh(
     new THREE.BoxGeometry(ROOM.w, ROOM.h, ROOM.d),
-    [wallMat, wallMat, ceilMat, floorMat, wallMat, wallMat],
+    [wallFaceMats.right, wallFaceMats.left, ceilMat, floorMat, wallFaceMats.front, wallFaceMats.back],
   );
   for (const material of shell.material) material.side = THREE.BackSide;
   at(shell, 0, ROOM.h / 2, 0);
@@ -351,6 +399,26 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   at(skyLight, 0.9, 2.3, -0.8);
   scene.add(skyLight);
 
+  const shellMats = [...Object.values(wallFaceMats), floorMat, ceilMat];
+  function applyMood(next: SceneMood): void {
+    const preset = MOODS[next] ?? MOODS.default;
+    currentMood = next;
+    (scene.background as THREE.Color).setHex(preset.background);
+    if (scene.fog instanceof THREE.FogExp2) {
+      scene.fog.color.setHex(preset.fog);
+      scene.fog.density = preset.fogDensity;
+    }
+    ambientLight.color.setHex(preset.ambient);
+    hemiLight.color.setHex(preset.hemiSky);
+    hemiLight.groundColor.setHex(preset.hemiGround);
+    bulbLight.color.setHex(preset.bulb);
+    keyLight.color.setHex(preset.key);
+    for (const mat of shellMats) {
+      mat.emissive.setHex(preset.wash);
+      mat.emissiveIntensity = preset.washStrength;
+    }
+  }
+
   /* ---- 天花板：吊灯、管线 ---- */
 
   // 一根电线吊下来的白炽灯：旧铁灯罩、钨丝灯泡
@@ -364,9 +432,32 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   at(shadeCone, 0.05, 2.16, 0.35);
   scene.add(shadeCone);
   const bulbMat = new THREE.MeshBasicMaterial({ color: 0xffd9a0, toneMapped: false });
-  const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.055, 14, 12), bulbMat);
+  const originalBulbGeo: THREE.BufferGeometry = new THREE.SphereGeometry(0.055, 14, 12);
+  const bulb = new THREE.Mesh(originalBulbGeo, bulbMat);
   at(bulb, 0.05, 2.01, 0.35);
   scene.add(bulb);
+
+  /* ---- 原有灯具的可编辑状态：改灯本身，而不是再 room.add 一盏 ----
+   * 强度是倍率，update 里仍乘在电量档位 lamp 上——断电时灯照旧灭。 */
+  type LampState = {
+    color: THREE.Color | null;
+    intensity: number;
+    beam: LampBeam;
+    shape: LampShape | null;
+    material: LampMaterial;
+  };
+  const freshLamp = (): LampState => ({ color: null, intensity: 1, beam: 'point', shape: null, material: 'filament' });
+  const lampState = {
+    ceiling: freshLamp(), monitor: freshLamp(), window: freshLamp(), sky: freshLamp(),
+  } satisfies Record<'ceiling' | 'monitor' | 'window' | 'sky', LampState>;
+  const bulbShapes: Record<LampShape, () => THREE.BufferGeometry> = {
+    cone: () => new THREE.ConeGeometry(0.07, 0.13, 16),
+    globe: () => new THREE.SphereGeometry(0.1, 20, 16),
+    ring: () => new THREE.TorusGeometry(0.075, 0.022, 10, 24),
+    bare: () => new THREE.SphereGeometry(0.032, 12, 10),
+  };
+  const NEON_FALLBACK = new THREE.Color(0xff4fd8);
+  const FROSTED_FALLBACK = new THREE.Color(0xdfe8ff);
 
   // 管线让开屋子中间，好给天窗留出开口
   for (const z of [-2.0, 0.75]) {
@@ -1258,27 +1349,30 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
 
   const door = new THREE.Group();
   const doorMat = glowMaterial('door', { color: 0x342a1e, roughness: 0.9, metalness: 0.08 });
+  // 门框和钢梁单独一份材质，刷门时不会把全屋金属一起改色
+  const doorFrameMat = MAT.darkMetal.clone();
+  const doorBeamMat = MAT.metal.clone();
   const panel = box(0.98, 2.0, 0.08, doorMat);
   at(panel, 2.15, 1.0, -2.55);
   door.add(panel);
-  const frameTop = box(1.14, 0.08, 0.12, MAT.darkMetal);
+  const frameTop = box(1.14, 0.08, 0.12, doorFrameMat);
   at(frameTop, 2.15, 2.04, -2.53);
   door.add(frameTop);
   for (const dx of [-0.55, 0.55]) {
     // 左边框加宽，才有地方刻水痕；右边框保持原样
     const width = dx < 0 ? 0.18 : 0.08;
     const centerX = dx < 0 ? 1.57 : 2.7;
-    const frameSide = box(width, 2.08, 0.12, MAT.darkMetal);
+    const frameSide = box(width, 2.08, 0.12, doorFrameMat);
     at(frameSide, centerX, 1.0, -2.53);
     door.add(frameSide);
   }
   for (let i = 0; i < 3; i++) {
-    const beam = box(1.3, 0.13, 0.11, MAT.metal);
+    const beam = box(1.3, 0.13, 0.11, doorBeamMat);
     at(beam, 2.15, 0.52 + i * 0.52, -2.48);
     beam.rotation.z = i === 1 ? -0.012 : 0.008;
     door.add(beam);
   }
-  const handle = cyl(0.02, 0.02, 0.16, MAT.metal, 8);
+  const handle = cyl(0.02, 0.02, 0.16, doorBeamMat, 8);
   at(handle, 2.5, 1.0, -2.44);
   handle.rotation.z = Math.PI / 2;
   door.add(handle);
@@ -1345,24 +1439,29 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   );
   at(hole, -2.05, 1.82, -2.58);
   windowGroup.add(hole);
-  // 还有一块没碎的玻璃
-  const pane = new THREE.Mesh(new THREE.PlaneGeometry(0.84, 0.68), MAT.glass);
-  at(pane, -2.05, 1.82, -2.565);
-  windowGroup.add(pane);
+  // 还有一块没碎的玻璃；挂在左侧铰链上，room.style('window',{open}) 才能真正推开
+  const windowGlassMat = MAT.glass.clone();
+  const windowFrameMat = MAT.metal.clone();
+  const panePivot = new THREE.Group();
+  at(panePivot, -2.47, 1.82, -2.565);
+  const pane = new THREE.Mesh(new THREE.PlaneGeometry(0.84, 0.68), windowGlassMat);
+  at(pane, 0.42, 0, 0);
+  panePivot.add(pane);
+  windowGroup.add(panePivot);
   for (const dx of [-0.45, 0.45]) {
-    const frameSide = box(0.06, 0.78, 0.1, MAT.metal);
+    const frameSide = box(0.06, 0.78, 0.1, windowFrameMat);
     at(frameSide, -2.05 + dx, 1.82, -2.56);
     windowGroup.add(frameSide);
   }
   for (const dy of [-0.37, 0.37]) {
-    const frameBar = box(0.96, 0.06, 0.1, MAT.metal);
+    const frameBar = box(0.96, 0.06, 0.1, windowFrameMat);
     at(frameBar, -2.05, 1.82 + dy, -2.56);
     windowGroup.add(frameBar);
   }
-  const mullionV = box(0.03, 0.68, 0.06, MAT.metal);
+  const mullionV = box(0.03, 0.68, 0.06, windowFrameMat);
   at(mullionV, -2.05, 1.82, -2.55);
   windowGroup.add(mullionV);
-  const mullionH = box(0.84, 0.03, 0.06, MAT.metal);
+  const mullionH = box(0.84, 0.03, 0.06, windowFrameMat);
   at(mullionH, -2.05, 1.82, -2.55);
   windowGroup.add(mullionH);
   for (let i = 0; i < 2; i++) {
@@ -1463,14 +1562,45 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
     } else if (blackout) {
       lamp = 0;
     }
-    bulbLight.intensity = (4.2 + level * 3.6) * lamp;
-    keyLight.intensity = (5 + level * 7.5) * lamp;
-    const bulbGlow = Math.max(lamp * 0.6, 0.02);
-    bulbMat.color.setRGB(bulbGlow, (0.72 + level * 0.14) * bulbGlow, (0.44 + level * 0.2) * bulbGlow);
+    const mood = MOODS[currentMood] ?? MOODS.default;
+    const ceil = lampState.ceiling;
+
+    // 顶灯的发光方式：聚光把光收成一束、微光只留灯泡附近、全向维持原样
+    const beamBulb = ceil.beam === 'spot' ? 0.28 : ceil.beam === 'glow' ? 0.22 : 1;
+    const beamKey = ceil.beam === 'spot' ? 1.5 : ceil.beam === 'glow' ? 0.12 : 1;
+    bulbLight.intensity = (4.2 + level * 3.6) * lamp * mood.lampStrength * beamBulb * ceil.intensity;
+    keyLight.intensity = (5 + level * 7.5) * lamp * mood.lampStrength * beamKey * ceil.intensity;
+
+    // 顶灯颜色：编辑色优先，否则跟随 mood
+    if (ceil.color) {
+      bulbLight.color.copy(ceil.color);
+      keyLight.color.copy(ceil.color);
+    } else {
+      bulbLight.color.setHex(mood.bulb);
+      keyLight.color.setHex(mood.key);
+    }
+
+    // 灯泡质感：钨丝暖光会闪、磨砂偏白更柔、霓虹高饱和
+    const bulbGlow = Math.max(lamp * 0.6, 0.02) * ceil.intensity;
+    if (ceil.material === 'neon') {
+      const c = ceil.color ?? NEON_FALLBACK;
+      bulbMat.color.setRGB(c.r * bulbGlow, c.g * bulbGlow * 0.9, c.b * bulbGlow);
+    } else if (ceil.material === 'frosted') {
+      const c = ceil.color ?? FROSTED_FALLBACK;
+      const soft = 0.82 + (0.72 + level * 0.14) * 0.18;
+      bulbMat.color.setRGB((0.7 + c.r * 0.3) * soft * bulbGlow, (0.7 + c.g * 0.3) * soft * bulbGlow, (0.72 + c.b * 0.28) * soft * bulbGlow);
+    } else if (ceil.color) {
+      bulbMat.color.setRGB(ceil.color.r * bulbGlow, ceil.color.g * bulbGlow, ceil.color.b * bulbGlow);
+    } else {
+      bulbMat.color.setRGB(bulbGlow, (0.72 + level * 0.14) * bulbGlow, (0.44 + level * 0.2) * bulbGlow);
+    }
 
     // 断电或者关机时屏幕都直接灭掉，只留环境光勾出轮廓
     const screenLit = computerOn && !blackout;
-    monitorLight.intensity = screenLit ? 5.1 + Math.sin(elapsed * 1.7) * 0.45 : 0;
+    const monitorState = lampState.monitor;
+    monitorLight.intensity = (screenLit ? 5.1 + Math.sin(elapsed * 1.7) * 0.45 : 0) * monitorState.intensity;
+    if (monitorState.color) monitorLight.color.copy(monitorState.color);
+    else monitorLight.color.setHex(0x9fdcff);
     screen.material.color.setHex(screenLit ? 0xffffff : 0x000000);
     screenGlow.visible = screenLit;
     screenGlow.scale.setScalar(1 + Math.sin(elapsed * 1.7) * 0.012);
@@ -1480,11 +1610,20 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
     breakerPulse = Math.max(0, breakerPulse - dt * 0.7);
 
     // 断电：环境光缓慢退到只剩轮廓，让炉火成为屋里唯一的主光源
-    const ambTarget = blackout ? 0.28 : 0.9;
-    const hemiTarget = blackout ? 0.2 : 0.68;
+    const ambTarget = (blackout ? 0.28 : 0.9) * mood.ambientStrength;
+    const hemiTarget = (blackout ? 0.2 : 0.68) * mood.hemiStrength;
     // 窗缝的海光（windowLight）保持原强度：断电后它是唯一还看得清的冷光，勾着屋子的轮廓
     ambientLight.intensity += (ambTarget - ambientLight.intensity) * Math.min(1, dt * 2.2);
     hemiLight.intensity += (hemiTarget - hemiLight.intensity) * Math.min(1, dt * 2.2);
+
+    const windowState = lampState.window;
+    windowLight.intensity = 3.4 * windowState.intensity;
+    if (windowState.color) windowLight.color.copy(windowState.color);
+    else windowLight.color.setHex(0x8aacbb);
+    const skyState = lampState.sky;
+    skyLight.intensity = 2.8 * skyState.intensity;
+    if (skyState.color) skyLight.color.copy(skyState.color);
+    else skyLight.color.setHex(0xc4dcea);
 
     // 炉火：不规则地跳；断电时它接管屋子，光稍强一点
     const burn = 0.66 + 0.2 * Math.sin(elapsed * 9.1) + 0.14 * Math.sin(elapsed * 23.3);
@@ -1757,10 +1896,103 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
     });
   }
 
+  /** room.style(id, ...) 的目标：只碰专属材质副本，绝不改共享 MAT */
+  type FixedPart = {
+    mats: THREE.MeshStandardMaterial[];
+    baseColor: number;
+    setOpen?: (open: number) => void;
+  };
+  const fixedParts: Record<FixedStyleTarget, FixedPart> = {
+    'wall-back': { mats: [wallFaceMats.back], baseColor: wallFaceMats.back.color.getHex() },
+    'wall-left': { mats: [wallFaceMats.left], baseColor: wallFaceMats.left.color.getHex() },
+    'wall-right': { mats: [wallFaceMats.right], baseColor: wallFaceMats.right.color.getHex() },
+    'wall-front': { mats: [wallFaceMats.front], baseColor: wallFaceMats.front.color.getHex() },
+    ceiling: { mats: [ceilMat], baseColor: ceilMat.color.getHex() },
+    floor: { mats: [floorMat], baseColor: floorMat.color.getHex() },
+    window: {
+      mats: [windowGlassMat, windowFrameMat],
+      baseColor: windowGlassMat.color.getHex(),
+      // 框和玻璃的基色不同，分别记住，避免 reset 时把框刷成玻璃色
+      setOpen: (open) => { panePivot.rotation.y = -open * 1.15; },
+    },
+    door: { mats: [doorMat, doorFrameMat, doorBeamMat], baseColor: doorMat.color.getHex() },
+  };
+  // 同一目标里各材质基色可能不同：逐材质记住，reset 时各回各家
+  for (const part of Object.values(fixedParts)) {
+    part.mats.forEach((mat, index) => {
+      mat.userData.baseColor = index === 0 ? part.baseColor : mat.color.getHex();
+    });
+  }
+  const windowBaseOpacity = windowGlassMat.opacity;
+  function applyFixedEdits(edits: SceneFixedEdit[] = []): void {
+    for (const part of Object.values(fixedParts)) {
+      for (const mat of part.mats) mat.color.setHex(Number(mat.userData.baseColor) || 0xffffff);
+      part.setOpen?.(0);
+    }
+    windowGlassMat.opacity = windowBaseOpacity;
+    windowGlassMat.transparent = true;
+    for (const edit of edits) {
+      const part = fixedParts[edit.id];
+      if (!part) continue;
+      if (edit.color) for (const mat of part.mats) mat.color.set(edit.color);
+      if (edit.id === 'window') {
+        if (edit.opacity !== undefined) {
+          const opacity = Math.min(1, Math.max(0.1, edit.opacity));
+          windowGlassMat.opacity = opacity;
+          windowGlassMat.transparent = opacity < 1;
+        }
+        if (edit.open !== undefined) part.setOpen?.(Math.min(1, Math.max(0, edit.open)));
+      }
+    }
+  }
+
+  function applyLampEdits(lamps: SceneLampEdit[] = []): void {
+    lampState.ceiling = freshLamp();
+    lampState.monitor = freshLamp();
+    lampState.window = freshLamp();
+    lampState.sky = freshLamp();
+    for (const edit of lamps) {
+      const state = lampState[edit.id];
+      if (!state) continue;
+      if (edit.color) state.color = new THREE.Color(edit.color);
+      if (edit.intensity !== undefined) state.intensity = edit.intensity;
+      if (edit.id === 'ceiling') {
+        if (edit.beam) state.beam = edit.beam;
+        if (edit.material) state.material = edit.material;
+        if (edit.shape) {
+          state.shape = edit.shape;
+          const nextGeo = bulbShapes[edit.shape]();
+          const oldGeo = bulb.geometry;
+          bulb.geometry = nextGeo;
+          if (oldGeo !== originalBulbGeo) oldGeo.dispose();
+        }
+      }
+    }
+    // 没有编辑形状时恢复到原来的小灯泡
+    if (!lampState.ceiling.shape && bulb.geometry !== originalBulbGeo) {
+      const oldGeo = bulb.geometry;
+      bulb.geometry = originalBulbGeo;
+      oldGeo.dispose();
+    }
+  }
+
   return {
     scene, hotspots, update, setHover, setBoxOpen, setRobotActive, setRobotPowered, setBlackout, setComputerOn,
     musicAnchor: computer, control,
-    custom: { apply: objectLayer.apply, clear: objectLayer.clear },
+    custom: {
+      apply: (result) => {
+        objectLayer.apply(result);
+        applyFixedEdits(result.edits ?? []);
+        applyLampEdits(result.lamps ?? []);
+        applyMood(result.mood ?? 'default');
+      },
+      clear: () => {
+        objectLayer.clear();
+        applyFixedEdits([]);
+        applyLampEdits([]);
+        applyMood('default');
+      },
+    },
     dispose,
   };
 }

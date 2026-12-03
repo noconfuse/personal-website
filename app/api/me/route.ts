@@ -5,7 +5,12 @@ import { getRobotSystemPrompt, type RoomContext } from '@/lib/robot-prompts';
 import { MESSAGE_TOKEN_BUDGET, RECENT_TOKEN_BUDGET, SUMMARY_TOKEN_BUDGET, estimateTokens, keepRecentByTokens, truncateByTokens } from '@/lib/token-budget';
 import { MAX_PROGRAM_CODE_CHARS, normalizeProgramFile } from '@/lib/program-files';
 import { findToolkitEntry } from '@/lib/toolkit-catalog';
-import { MAX_SCENE_CODE_CHARS } from '@/components/room/scene-descriptors';
+import {
+  FIXED_STYLE_TARGETS, LAMP_BEAMS, LAMP_MATERIALS, LAMP_SHAPES, LAMP_TARGETS,
+  MAX_SCENE_ANIMATIONS, MAX_SCENE_CODE_CHARS, MAX_SCENE_OBJECTS, SCENE_MOODS,
+  type SceneFixedEdit, type SceneLampEdit, type SceneMood,
+} from '@/components/room/scene-descriptors';
+import { sceneBlockedReason } from '@/lib/scene-precheck';
 import { storeDel, storeGet, storeIncr, storeSet, storeSetOnce } from '@/lib/shared-store';
 
 export const runtime = 'nodejs';
@@ -258,6 +263,86 @@ function sanitizeRoomContext(input: unknown): RoomContext | undefined {
     link: Boolean(pcInput.link),
     volume: clamp(Math.round(Number(pcInput.volume) || 0), 0, 100),
   } : undefined;
+  const rawMood = typeof data.sceneMood === 'string' ? data.sceneMood.toLowerCase() : '';
+  const sceneMood = (SCENE_MOODS as readonly string[]).includes(rawMood) ? rawMood as SceneMood : undefined;
+  const rawVersion = typeof data.sceneVersion === 'string' ? data.sceneVersion : '';
+  const sceneVersion = /^v\d{1,4}$/.test(rawVersion) ? rawVersion.slice(0, 6) : undefined;
+  const sceneVersionCount = clamp(Math.floor(num('sceneVersionCount', 0)), 0, 20);
+  const sceneReverted = typeof data.sceneReverted === 'boolean' ? data.sceneReverted : false;
+  const sceneMap = typeof data.sceneMap === 'string' ? data.sceneMap.slice(0, 1400) : undefined;
+  // 完整 id 列表只给服务端预检用，不进提示词；否则物件多了会把对话撑爆
+  const readIds = (value: unknown, max: number): string[] | undefined => Array.isArray(value)
+    ? value.filter((entry): entry is string => typeof entry === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(entry)).slice(0, max)
+    : undefined;
+  const sceneObjectIds = readIds(data.sceneObjectIds, MAX_SCENE_OBJECTS + 20);
+  const sceneAnimIds = readIds(data.sceneAnimIds, MAX_SCENE_ANIMATIONS + 20);
+  const sceneFixed: SceneFixedEdit[] = [];
+  const fixedSeen = new Set<string>();
+  if (Array.isArray(data.sceneFixed)) {
+    for (const entry of data.sceneFixed) {
+      if (!entry || typeof entry !== 'object') continue;
+      const item = entry as Record<string, unknown>;
+      const id = typeof item.id === 'string' ? FIXED_STYLE_TARGETS.find((target) => target === item.id) : undefined;
+      if (!id || fixedSeen.has(id)) continue;
+      const edit: SceneFixedEdit = { id };
+      if (typeof item.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(item.color)) edit.color = item.color;
+      if (item.opacity !== undefined) {
+        const value = Number(item.opacity);
+        if (Number.isFinite(value)) edit.opacity = clamp(value, 0.1, 1);
+      }
+      if (item.open !== undefined) {
+        const value = Number(item.open);
+        if (Number.isFinite(value)) edit.open = clamp(value, 0, 1);
+      }
+      if (edit.color === undefined && edit.opacity === undefined && edit.open === undefined) continue;
+      sceneFixed.push(edit);
+      fixedSeen.add(id);
+    }
+  }
+  const sceneLamps: SceneLampEdit[] = [];
+  const lampSeen = new Set<string>();
+  if (Array.isArray(data.sceneLamps)) {
+    for (const entry of data.sceneLamps) {
+      if (!entry || typeof entry !== 'object') continue;
+      const item = entry as Record<string, unknown>;
+      const id = typeof item.id === 'string' ? LAMP_TARGETS.find((target) => target === item.id) : undefined;
+      if (!id || lampSeen.has(id)) continue;
+      const edit: SceneLampEdit = { id };
+      if (typeof item.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(item.color)) edit.color = item.color;
+      if (item.intensity !== undefined) {
+        const value = Number(item.intensity);
+        if (Number.isFinite(value)) edit.intensity = clamp(value, 0, 2);
+      }
+      if (id === 'ceiling') {
+        if (typeof item.beam === 'string' && (LAMP_BEAMS as readonly string[]).includes(item.beam.toLowerCase())) edit.beam = item.beam.toLowerCase() as SceneLampEdit['beam'];
+        if (typeof item.shape === 'string' && (LAMP_SHAPES as readonly string[]).includes(item.shape.toLowerCase())) edit.shape = item.shape.toLowerCase() as SceneLampEdit['shape'];
+        if (typeof item.material === 'string' && (LAMP_MATERIALS as readonly string[]).includes(item.material.toLowerCase())) edit.material = item.material.toLowerCase() as SceneLampEdit['material'];
+      }
+      if (edit.color === undefined && edit.intensity === undefined && edit.beam === undefined && edit.shape === undefined && edit.material === undefined) continue;
+      sceneLamps.push(edit);
+      lampSeen.add(id);
+    }
+  }
+  const sceneObjects = Array.isArray(data.sceneObjects)
+    ? data.sceneObjects.slice(0, 20).map((entry) => {
+      if (!entry || typeof entry !== 'object') return null;
+      const item = entry as Record<string, unknown>;
+      const id = typeof item.id === 'string' ? item.id.slice(0, 48) : '';
+      if (!id) return null;
+      return {
+        id,
+        kind: enumStr(item.kind, [
+          'text3d', 'box', 'sphere', 'torus', 'light', 'spot',
+          'cylinder', 'cone', 'plane', 'crystal', 'poster', 'particles',
+        ], 'box'),
+        text: typeof item.text === 'string' ? item.text.slice(0, 24) : undefined,
+        color: typeof item.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(item.color) ? item.color : undefined,
+        position: Array.isArray(item.position)
+          ? item.position.slice(0, 3).map((value) => clamp(Number(value) || 0, -3, 3))
+          : [],
+      };
+    }).filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
+    : undefined;
   return {
     day: typeof data.day === 'string' ? data.day.slice(0, 32) : undefined,
     power: clamp(num('power', 0), 0, 100),
@@ -265,6 +350,19 @@ function sanitizeRoomContext(input: unknown): RoomContext | undefined {
     food: clamp(num('food', 0), 0, 999),
     boatVisits: clamp(Math.floor(num('boatVisits', 0)), 0, 9999),
     shared: clamp(Math.floor(num('shared', 0)), 0, 9999),
+    followChargesLeft: clamp(Math.floor(num('followChargesLeft', 0)), 0, 5),
+    sceneDraw: clamp(num('sceneDraw', 0), 0, 4),
+    sceneFixed,
+    sceneLamps,
+    sceneMood,
+    sceneVersion,
+    sceneVersionCount,
+    sceneReverted,
+    sceneMap,
+    sceneObjects,
+    sceneObjectCount: sceneObjectIds?.length ?? sceneObjects?.length,
+    sceneObjectIds,
+    sceneAnimIds,
     lightLevel: clamp(num('lightLevel', 0), 0, 2),
     lightMax: clamp(num('lightMax', 2), 0, 2),
     robotOn: Boolean(data.robotOn),
@@ -677,7 +775,8 @@ export async function POST(request: NextRequest) {
             let brokenPcCall = false;
             for (const call of turn.toolCalls) {
               const blocked = persona === 'robot'
-                ? pcBlockedReason(call.function.name, call.function.arguments, roomContext, locale)
+                ? (pcBlockedReason(call.function.name, call.function.arguments, roomContext, locale)
+                  ?? sceneBlockedReason(call.function.name, call.function.arguments, roomContext, locale))
                 : null;
               const result = blocked ?? executeTool(call.function.name, call.function.arguments, locale);
               messages.push({ role: 'tool', content: result, tool_call_id: call.id });

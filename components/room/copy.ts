@@ -77,8 +77,8 @@ export type RoomCopy = {
     stove: { heading: string; body: string; log: string };
     window: { heading: string; body: string; sighting: string; darkSighting: string; marks: string };
     ladder: { heading: string; body: string; note: string };
-    breaker: { heading: string; body: string; note: string; signal: string; signalDone: string; signalCancel: string; qrAlt: string; beacon: string; beaconHint: string; beaconDone: string; beaconFail: string };
-    scene: { open: string; preview: string; apply: string; cancel: string; undo: string; source: string; objects: string; empty: string; applied: string; error: string; hint: string };
+    breaker: { heading: string; body: string; note: string; signal: string; signalDone: string; signalCancel: string; signalCharged: string; signalSpent: string; chargeHint: string; signalProgress: string; qrAlt: string; beacon: string; beaconHint: string; beaconDone: string; beaconFail: string };
+    scene: { open: string; undo: string; redo: string; original: string; pickHint: string; reverted: string; source: string; empty: string; applied: string; error: string; hint: string };
     floodMark: { heading: string; body: string; note: string };
   };
 };
@@ -87,7 +87,7 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
   zh: {
     hud: {
       sector: '3088 · 第七区 · 室内',
-      hint: '按住拖动环顾 · 点击物件查看',
+      hint: '按住拖动，360° 环顾 · 点击物件查看',
       found: '已查看',
       sound: '声音',
       muted: '静音',
@@ -303,27 +303,31 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
         heading: '马桶旁的配电箱',
         body: '铁盒上有一排旧闸刀和一块小灯。灯平时几乎不亮。盒底有一根线穿进墙里，线的那一头不在屋里。',
         note: '小灯旁边刻着两个词：SHARE / 3088。',
-        signal: '我关注了，充电',
+        signal: '我关注了，打卡充电',
         signalDone: '已充电 12%。',
         signalCancel: '没有充电。',
+        signalCharged: '已关注 · 已充电',
+        signalSpent: '今天的 5 次打卡用完了。之后屋子靠分享坐标带来的真实访客回电。',
+        chargeHint: '扫码关注，点一下回电 12%；每天 5 次。',
+        signalProgress: '今日 {used}/{total}',
         qrAlt: '公众号二维码',
         beacon: '复制屋子的坐标',
-        beaconHint: '把它发给别人。有人循着坐标打开这间屋子，配电箱就记住一次。',
+        beaconHint: '发给别人。有人循着坐标进屋，配电箱就记一次。',
         beaconDone: '坐标已复制。发出去吧。',
         beaconFail: '复制失败——换用浏览器的地址栏复制吧。',
       },
       scene: {
         open: '看看屋子里的改造',
-        preview: 'P-9 写好了改造代码',
-        apply: '装进屋里',
-        cancel: '不要了',
         undo: '退回上一版',
-        source: '这次写的代码',
-        objects: '会加进来的物件',
+        redo: '回到最新一版',
+        original: '回到原始版',
+        pickHint: '点这一版就能切过去',
+        reverted: '现在是原始版，屋子空着。想看改造就点上面任意一版。',
+        source: '这一版的代码',
         empty: '屋里还没有加装任何东西。',
-        applied: '装好了。你看一眼，不满意就让它再改。',
+        applied: '改好了。不满意就在改造列表里点另一版。',
         error: '这段代码没能跑起来：',
-        hint: '所有改造都只是先预览；你点头才会真的留在房间里。',
+        hint: '改造会直接生效；点列表里的任意一版就能切过去，也可以回到原始版。',
       },
       floodMark: {
         heading: '门左侧框上的旧水痕',
@@ -335,7 +339,7 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
   en: {
     hud: {
       sector: '3088 · SECTOR 07 · INDOOR',
-      hint: 'Drag to look around · Click an object',
+      hint: 'Drag to look around 360° · Click an object',
       found: 'SEEN',
       sound: 'SOUND',
       muted: 'MUTED',
@@ -551,27 +555,31 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
         heading: 'The breaker box beside the toilet',
         body: 'An iron box with old switches and a small lamp. The lamp is almost always dark. A cable at the bottom goes into the wall; the other end is not in this room.',
         note: 'Two words are scratched beside the lamp: SHARE / 3088.',
-        signal: 'Followed — charge',
+        signal: 'Followed — check in',
         signalDone: 'Charged 12%.',
         signalCancel: 'No charge.',
+        signalCharged: 'Followed · Charged',
+        signalSpent: 'All 5 check-ins for today are spent. From here the room runs on real visitors who arrive through the shared coordinates.',
+        chargeHint: 'Scan, follow, tap: 12% back. Five times a day.',
+        signalProgress: 'Today {used}/{total}',
         qrAlt: 'Official account QR code',
         beacon: 'Copy this room’s coordinates',
-        beaconHint: 'Send it to someone. When they open the room through it, the breaker remembers.',
+        beaconHint: 'Send it out. Each visitor through the coordinates is one more signal.',
         beaconDone: 'Coordinates copied. Go send them.',
         beaconFail: 'Could not copy — use the address bar instead.',
       },
       scene: {
         open: 'See the room changes',
-        preview: 'P-9 drafted a room change',
-        apply: 'Install it',
-        cancel: 'Discard',
         undo: 'Back to previous',
-        source: 'Code from this draft',
-        objects: 'Objects to be added',
+        redo: 'Back to newest',
+        original: 'Back to original',
+        pickHint: 'Click to switch to this version',
+        reverted: 'This is the original room, empty. Pick any version above to see the changes.',
+        source: 'Code in this version',
         empty: 'Nothing has been added to the room yet.',
-        applied: 'Installed. Take a look — ask for another pass if it is wrong.',
+        applied: 'Done. Pick another version in the list if it is wrong.',
         error: 'This code did not run:',
-        hint: 'Every change is only a preview until you accept it.',
+        hint: 'Changes apply immediately; click any version in the list to switch to it, or go back to the original.',
       },
       floodMark: {
         heading: 'Old water marks on the left doorframe',

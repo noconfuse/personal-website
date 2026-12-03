@@ -10,6 +10,9 @@ type WorkerResponse =
   | { id: number; ok: true; result: unknown }
   | { id: number; ok: false; error: string };
 
+/** 当前生效布局；P-9 的代码在这上面打补丁，旧物件不用重写 */
+type SceneBase = Pick<SceneRunResult, 'objects' | 'animations' | 'edits' | 'lamps' | 'mood'> | null;
+
 let worker: Worker | null = null;
 let pending: { id: number; resolve: (value: unknown) => void; reject: (error: Error) => void } | null = null;
 let counter = 0;
@@ -34,7 +37,7 @@ function getWorker(): Worker {
 }
 
 /** 执行 P-9 生成的场景代码。代码跑在 Worker 里，主线程只接收序列化后的物件描述。 */
-export function runSceneCode(code: string, note = ''): Promise<SceneRunResult> {
+export function runSceneCode(code: string, note = '', base: SceneBase = null): Promise<SceneRunResult> {
   assertSceneCode(code);
   const id = ++counter;
   const instance = getWorker();
@@ -63,6 +66,6 @@ export function runSceneCode(code: string, note = ''): Promise<SceneRunResult> {
         reject(error);
       },
     };
-    instance.postMessage({ id, code });
+    instance.postMessage({ id, code, base });
   });
 }

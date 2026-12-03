@@ -10,8 +10,23 @@ import { getRoomDate } from './room-date';
 import { getMusicState } from './music-player';
 import { getComputerPower } from './computer-power';
 import { canReachComputer } from './pc-link';
-import { getLayoutState, layoutDraw } from './room-layout';
-import { MAX_SCENE_CODE_CHARS } from './scene-descriptors';
+import { getLayoutState, layoutDraw, versionLabel } from './room-layout';
+import type { SceneFixedEdit, SceneLampEdit, SceneMood } from './scene-descriptors';
+
+/** 给 P-9 的固定空间参照：它看不见画面，只能靠这份地图判断「左边/后面/头顶」 */
+const ROOM_MAP_ZH = [
+  '屋子 x[-3.2,3.2] y[0,2.55] z[-2.6,2.6]；玩家视点固定在 (0,1.5,1.9)，默认朝 -Z。',
+  '以玩家的眼睛为准说方位：玩家「面前 / 正对着」的是 z=-2.6 那面墙（wall-back，有窗、日历、书桌、门）；玩家「身后 / 背后」的是 z=+2.6 那面墙（wall-front），画面里看不见；「左手边」是 x=-3.2（wall-left），「右手边」是 x=+3.2（wall-right，也就是 x=2.6 那侧）；头顶是 y≈2.4。',
+  '注意：id 里的 back/front 是坐标命名，和玩家的感受相反——wall-back 是玩家面前的墙，wall-front 才是玩家身后的墙。玩家说「身后的墙」一律指 wall-front，不是 wall-back，更不是右边的 x=2.6。',
+  '固定物：面前墙 z≈-2.6 有窗 x=-2.05、日历 x=-0.78、告示 x≈1.2 与 x≈1.9、封死的门 x≈2.15；书桌中心 (0,0.74,-2.2)，显示器 (0,1.07,-2.05)；P-9 自己 (-1.95,0,-1.85)；床 (-2.05,0,1.7) 在玩家左后方；收音机 (-2.78,0,-1.5)；顶灯 (0.05,2.01,0.35)。',
+].join('\n');
+
+const ROOM_MAP_EN = [
+  'Room x[-3.2,3.2] y[0,2.55] z[-2.6,2.6]; the visitor\'s eye is fixed at (0,1.5,1.9), facing -Z.',
+  'Directions from the visitor\'s eyes: "in front / facing" = the wall at z=-2.6 (wall-back, with window, calendar, desk, door); "behind" = the wall at z=+2.6 (wall-front), out of view; "on the left" = x=-3.2 (wall-left), "on the right" = x=+3.2 (wall-right, the x=2.6 side); overhead = y near 2.4.',
+  'Careful: the id suffix back/front follows coordinates, NOT the visitor\'s feelings — wall-back is the wall the visitor faces, wall-front is the wall behind them. When the visitor says "the wall behind me", that always means wall-front, never wall-back and never the right-side x=2.6 wall.',
+  'Fixed landmarks: front-facing wall z≈-2.6 has a window at x=-2.05, a calendar at x=-0.78, notices at x≈1.2 and x≈1.9, a sealed door at x≈2.15; desk center (0,0.74,-2.2), monitor (0,1.07,-2.05); P-9 at (-1.95,0,-1.85); bed (-2.05,0,1.7) behind the visitor on the left; radio (-2.78,0,-1.5); ceiling bulb (0.05,2.01,0.35).',
+].join('\n');
 
 export type LocalizedText = { zh: string; en: string };
 export type RoomLogKind = 'day' | 'boat' | 'choice' | 'power' | 'robot';
@@ -75,8 +90,12 @@ export type RoomState = {
   robotOn: boolean;
   /** 船带来的那份额外补给还没决定怎么处理 */
   pendingChoice: { day: string } | null;
-  /** 最近一次发出信号的屋内日期；同一天不重复回电 */
+  /** 最近一次发出信号的屋内日期 */
   lastSignalDay: string;
+  /** 关注打卡记在哪一天；跨天自动清零次数 */
+  followChargeDay: string;
+  /** 当天已打卡充电几次，0~5 */
+  followChargeCount: number;
   /** 物件与线索状态：门、保险箱、钥匙、抽屉、收音机等 */
   world: RoomWorld;
   /** 最近的关键操作事件，给 P-9 判断玩家刚刚做了什么 */
@@ -94,6 +113,9 @@ export const POWER_LOW = 12;
 export const POWER_CRITICAL = 5;
 const MAX_LOGS = 40;
 const MAX_EVENTS = 12;
+/** 关注打卡：每天最多 5 次，每次回电 12%；次日自动重新计数 */
+export const MAX_FOLLOW_CHARGES = 5;
+export const FOLLOW_CHARGE_AMOUNT = 12;
 /** 窗台内侧的刻痕数量：一道一次船来访 */
 export const INITIAL_BOAT_VISITS = 47;
 
@@ -191,6 +213,8 @@ function createInitialState(): RoomState {
     robotOn: false,
     pendingChoice: { day: today.key },
     lastSignalDay: '',
+    followChargeDay: '',
+    followChargeCount: 0,
     world: createInitialWorld(),
     events: [],
     logs: [
@@ -285,6 +309,15 @@ function normalize(input: unknown): RoomState | null {
     pendingChoice: data.pendingChoice && typeof data.pendingChoice.day === 'string' ? { day: data.pendingChoice.day } : null,
     lastSignalDay: typeof (data as { lastSignalDay?: unknown }).lastSignalDay === 'string'
       ? (data as { lastSignalDay: string }).lastSignalDay : '',
+    // 旧存档只充过一次：把那一次记在它原来的日子上，换天自动重新计数
+    followChargeDay: typeof (data as { followChargeDay?: unknown }).followChargeDay === 'string'
+      ? (data as { followChargeDay: string }).followChargeDay
+      : typeof (data as { lastSignalDay?: unknown }).lastSignalDay === 'string'
+        ? (data as { lastSignalDay: string }).lastSignalDay : '',
+    followChargeCount: typeof (data as { followChargeCount?: unknown }).followChargeCount === 'number'
+      ? clamp(Math.floor(Number((data as { followChargeCount: number }).followChargeCount) || 0), 0, MAX_FOLLOW_CHARGES)
+      : ((data as { followCharged?: unknown }).followCharged === true
+        || Boolean((data as { lastSignalDay?: unknown }).lastSignalDay)) ? 1 : 0,
     world: normalizeWorld((data as { world?: unknown }).world),
     events: normalizeEvents((data as { events?: unknown }).events),
     logs: Array.isArray(data.logs) ? data.logs.slice(0, MAX_LOGS) : [
@@ -450,23 +483,41 @@ export function canUseComputer(): boolean {
   return snapshot.power > POWER_CRITICAL;
 }
 
-/** 每次成功发出信号都回电；信号走真实世界，不受屋内电量影响 */
-export function recordSignal(): void {
-  if (!loaded) return;
+/** 今天还能打卡充电几次：按屋内日期算，跨天自动满额 */
+export function followChargesLeft(state: RoomState = snapshot): number {
+  const today = getRoomDate().key;
+  const used = state.followChargeDay === today ? state.followChargeCount : 0;
+  return Math.max(0, MAX_FOLLOW_CHARGES - used);
+}
+
+/**
+ * 关注公众号打卡回电：每天最多 5 次，每次 12%。
+ * 「我关注了」在浏览器里无法验证，按天给固定次数，当作每日打卡；持续供电仍主要靠分享坐标带来的真实访客回电和船的补给。
+ * 返回 true 表示这次真的充了电，UI 据此决定要不要亮灯、怎么提示。
+ */
+export function recordSignal(): boolean {
+  if (!loaded || followChargesLeft() <= 0) return false;
   const day = getRoomDate().key;
   const state = snapshot;
+  const used = state.followChargeDay === day ? state.followChargeCount : 0;
   commit({
     ...state,
     lastSignalDay: day,
+    followChargeDay: day,
+    followChargeCount: used + 1,
     shared: state.shared + 1,
-    power: round(Math.min(100, state.power + 12)),
+    power: round(Math.min(100, state.power + FOLLOW_CHARGE_AMOUNT)),
     logs: prependLog(state.logs, log(
       day,
       'choice',
       { zh: '信号发出', en: 'Signal sent' },
-      { zh: '链接发去了真实世界。配电箱回电 12%。', en: 'The link went out to the real world. The breaker returned 12% power.' },
+      {
+        zh: `关注打卡。配电箱回电 12%，今天第 ${used + 1}/${MAX_FOLLOW_CHARGES} 次。`,
+        en: `Check-in. The breaker returned 12% — ${used + 1}/${MAX_FOLLOW_CHARGES} today.`,
+      },
     )),
   });
+  return true;
 }
 
 /**
@@ -664,11 +715,30 @@ export type RoomContext = {
   outsideSignals: number;
   /** 留下的作品数 */
   works: number;
+  /** 今天还剩几次关注打卡回电 */
+  followChargesLeft: number;
   /** 玩家让 P-9 加进屋里的物件每小时耗电 */
   sceneDraw: number;
-  /** 当前场景改造的源码与物件清单，P-9 改位置时要在这一版基础上重写 */
-  sceneSource?: string;
+  /** 当前场景改造的物件清单（只给前几件看）；P-9 按 id 做增量补丁，旧物件自动保留 */
   sceneObjects?: Array<{ id: string; kind: string; text?: string; color?: string; position: number[] }>;
+  /** 固定结构的当前表面状态，P-9 按 id 改墙/窗/门 */
+  sceneFixed?: SceneFixedEdit[];
+  /** 原有灯具的当前状态，P-9 按 id 改灯本身而不是加新灯 */
+  sceneLamps?: SceneLampEdit[];
+  /** 物件总数与全部 id：服务端预检靠它判断「物件太多」，不塞进提示词 */
+  sceneObjectCount?: number;
+  sceneObjectIds?: string[];
+  sceneAnimIds?: string[];
+  /** 当前整体氛围预设 */
+  sceneMood?: SceneMood;
+  /** 当前生效的版本号，如 v9；没有生效版本时不传 */
+  sceneVersion?: string;
+  /** 存档里一共有几版 */
+  sceneVersionCount?: number;
+  /** 当前停在玩家退回的旧版上，而不是最新版 */
+  sceneReverted?: boolean;
+  /** 固定空间参照；P-9 看不见画面，靠它判断左右前后 */
+  sceneMap?: string;
   lightLevel: number;
   /** 顶灯现在最多能到几档：没电是 0，低电 0.3，正常 2 */
   lightMax: number;
@@ -720,8 +790,15 @@ export function getRoomContext(locale: 'zh' | 'en'): RoomContext {
     shared: state.shared,
     outsideSignals: state.outsideSignals,
     works: state.works,
+    followChargesLeft: followChargesLeft(state),
     sceneDraw: round(layoutDraw()),
-    sceneSource: active?.source.slice(0, MAX_SCENE_CODE_CHARS),
+    sceneFixed: active?.edits ?? [],
+    sceneLamps: active?.lamps ?? [],
+    sceneMood: active?.mood,
+    sceneVersion: active ? versionLabel(layout, active) : undefined,
+    sceneVersionCount: layout.versions.length,
+    sceneReverted: Boolean(active && layout.versions[0] && active.id !== layout.versions[0].id),
+    sceneMap: locale === 'zh' ? ROOM_MAP_ZH : ROOM_MAP_EN,
     sceneObjects: active?.objects.slice(0, 20).map((item) => ({
       id: item.id,
       kind: item.kind,
@@ -729,6 +806,9 @@ export function getRoomContext(locale: 'zh' | 'en'): RoomContext {
       color: item.color,
       position: item.position,
     })),
+    sceneObjectCount: active?.objects.length ?? 0,
+    sceneObjectIds: active?.objects.map((item) => item.id) ?? [],
+    sceneAnimIds: active?.animations.map((item) => item.id) ?? [],
     lightLevel: state.lightLevel,
     lightMax: maxLightLevel(),
     robotOn: state.robotOn,

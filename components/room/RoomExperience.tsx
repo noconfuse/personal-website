@@ -30,6 +30,8 @@ import {
   canOperateRobot,
   consumePower,
   canUseComputer,
+  followChargesLeft,
+  MAX_FOLLOW_CHARGES,
   initRoomState,
   markDiscovered,
   maxLightLevel,
@@ -46,7 +48,7 @@ import {
 import { chargeByFollowing } from '@/lib/room-signal';
 import { roomBeaconLink, syncRoomBeacon } from '@/lib/room-beacon';
 import { runSceneCode } from './scene-runtime';
-import { getActiveLayout, getLayoutState, saveLayoutVersion, undoLayout, type LayoutState, type LayoutVersion } from './room-layout';
+import { getActiveLayout, getLayoutState, saveLayoutVersion, selectLayout, versionLabel, type LayoutState, type LayoutVersion } from './room-layout';
 import type { SceneRunResult } from './scene-descriptors';
 
 /** 电脑里能翻的作品 */
@@ -77,9 +79,8 @@ export type RoomProfile = { intro: string; facts: ReadonlyArray<readonly [string
 
 type Phase = 'inside' | 'left';
 
-/** 环顾的角度上限：左右各转 106°，回头能看见身后的床，但看不到屋子外面 */
-const YAW_LIMIT = 1.85;
-const PITCH_LIMIT = 0.42;
+/** 水平环顾不设上限，能连续转满 360°；俯仰留余量但不让画面翻过去 */
+const PITCH_LIMIT = 0.85;
 /** 拖动多少像素以内算「点击」 */
 const DRAG_THRESHOLD = 9;
 /** 桌下铁皮箱的四位密码：陪护机铭牌上的出厂编号后四位 */
@@ -129,8 +130,7 @@ export default function RoomExperience({
   const [askRobotOn, setAskRobotOn] = useState(false);
   /** 配电箱发出信号后的回执 */
   const [signalNote, setSignalNote] = useState<string | null>(null);
-  /** P-9 写好的场景改造：先预览，确认后才进场景 */
-  const [scenePreview, setScenePreview] = useState<SceneRunResult | null>(null);
+  /** P-9 改完屋子后的一句回执 */
   const [sceneNotice, setSceneNotice] = useState<string | null>(null);
   const [sceneHistoryOpen, setSceneHistoryOpen] = useState(false);
   const [layoutState, setLayoutState] = useState<LayoutState>(() => ({ version: 1, activeId: null, versions: [] }));
@@ -157,6 +157,8 @@ export default function RoomExperience({
   const controlRef = useRef<RoomScene['control'] | null>(null);
 
   const roomState = useRoomState();
+  const chargesLeft = followChargesLeft(roomState);
+  const chargesUsed = MAX_FOLLOW_CHARGES - chargesLeft;
   const musicPlaying = useMusicPlaying();
   const musicTitle = useMusicTitle();
   const copy = ROOM_COPY[locale];
@@ -282,47 +284,46 @@ export default function RoomExperience({
     playMusic();
   }, [showRobotNotice, copy.labels.musicEmpty, applyComputerPower]);
 
+  const applySceneResult = useCallback((result: SceneRunResult) => {
+    roomRef.current?.custom.apply(result);
+    saveLayoutVersion(result);
+    recordWork('scene', {
+      zh: result.note || '给屋子加了一样东西。',
+      en: result.note || 'Added something to the room.',
+    });
+    setLayoutState(getLayoutState());
+    setSceneNotice(panels.scene.applied);
+    showRobotNotice(panels.scene.applied);
+  }, [panels.scene.applied, showRobotNotice]);
+
   const handleSceneCode = useCallback(async (command: Extract<RoomCommand, { type: 'room.code' }>) => {
     try {
-      const result = await runSceneCode(command.code, command.note ?? '');
-      setScenePreview(result);
-      setSceneNotice(null);
+      // 在当前布局上打补丁：旧物件自动保留，只有 remove / 同 id 覆盖才会变
+      const result = await runSceneCode(command.code, command.note ?? '', getActiveLayout());
+      applySceneResult(result);
       setOpen(null);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setSceneNotice(`${panels.scene.error}${message}`);
       showRobotNotice(panels.scene.error);
     }
-  }, [panels.scene.error, showRobotNotice]);
+  }, [applySceneResult, panels.scene.error, showRobotNotice]);
 
-  const applyScenePreview = useCallback(() => {
-    if (!scenePreview) return;
-    roomRef.current?.custom.apply(scenePreview);
-    saveLayoutVersion(scenePreview);
-    recordWork('scene', {
-      zh: scenePreview.note || '给屋子加了一样东西。',
-      en: scenePreview.note || 'Added something to the room.',
-    });
-    setLayoutState(getLayoutState());
-    setScenePreview(null);
-    setSceneNotice(panels.scene.applied);
-    showRobotNotice(panels.scene.applied);
-  }, [scenePreview, panels.scene.applied, showRobotNotice]);
-
-  const undoScene = useCallback(() => {
-    const active = undoLayout();
+  /** 直接切到任一版本；id=null 回到原始版。切换后关掉面板，让用户立刻看到屋子。 */
+  const selectScene = useCallback((id: string | null) => {
+    const active = selectLayout(id);
     if (active) roomRef.current?.custom.apply(active);
     else roomRef.current?.custom.clear();
     setLayoutState(getLayoutState());
-    setScenePreview(null);
     setSceneNotice(null);
+    setSceneHistoryOpen(false);
   }, []);
 
   /** 中控指令统一入口：终端、AI 对话、未来自动化都从这里耗电并受限 */
   const applyRoomCommand = useCallback((command: RoomCommand) => {
     if (!command) return;
 
-    // 场景改造不碰电脑和机器人开关：只生成预览，确认后才落到场景里
+    // 场景改造不碰电脑和机器人开关：直接落到场景里，可用「改造」面板撤销
     if (command.type === 'room.code') {
       void handleSceneCode(command);
       return;
@@ -974,7 +975,7 @@ export default function RoomExperience({
       drag.y = event.clientY;
       drag.moved += Math.abs(dx) + Math.abs(dy);
       const view = viewRef.current;
-      view.targetYaw = clamp(view.targetYaw - dx * 0.0032, -YAW_LIMIT, YAW_LIMIT);
+      view.targetYaw -= dx * 0.0032;
       view.targetPitch = clamp(view.targetPitch - dy * 0.0026, -PITCH_LIMIT, PITCH_LIMIT);
     };
 
@@ -1304,21 +1305,28 @@ export default function RoomExperience({
             <h2>{panels.breaker.heading}</h2>
             <p className="room-panel-lead">{panels.breaker.body}</p>
             <p className="room-panel-note">{panels.breaker.note}</p>
-            <div className="room-qr">
+            <div className="room-charge">
               <div className="room-qr-image">
                 <img src="/wechat-qr.jpg" alt={panels.breaker.qrAlt} />
                 <span>{panels.breaker.qrAlt}</span>
               </div>
-              <button
-                className="room-btn primary"
-                type="button"
-                onClick={() => {
-                  chargeByFollowing();
-                  setSignalNote(panels.breaker.signalDone);
-                }}
-              >
-                ↗ {panels.breaker.signal}
-              </button>
+              <div className="room-charge-side">
+                <p className="room-charge-hint">{panels.breaker.chargeHint}</p>
+                <button
+                  className={`room-btn ${chargesLeft > 0 ? 'primary' : ''}`}
+                  type="button"
+                  disabled={chargesLeft === 0}
+                  onClick={() => {
+                    if (chargeByFollowing()) setSignalNote(`${panels.breaker.signalDone} ${panels.breaker.signalProgress.replace('{used}', String(chargesUsed + 1)).replace('{total}', String(MAX_FOLLOW_CHARGES))}`);
+                    else setSignalNote(panels.breaker.signalSpent);
+                  }}
+                >
+                  {chargesLeft > 0
+                    ? `↗ ${panels.breaker.signal} · ${panels.breaker.signalProgress.replace('{used}', String(chargesUsed)).replace('{total}', String(MAX_FOLLOW_CHARGES))}`
+                    : `✓ ${panels.breaker.signalCharged} · ${panels.breaker.signalProgress.replace('{used}', String(chargesUsed)).replace('{total}', String(MAX_FOLLOW_CHARGES))}`}
+                </button>
+                {signalNote && <p className="room-panel-note room-charge-note">{signalNote}</p>}
+              </div>
             </div>
             <div className="room-beacon">
               <button
@@ -1339,7 +1347,6 @@ export default function RoomExperience({
               </button>
               <p className="room-panel-note">{panels.breaker.beaconHint}</p>
             </div>
-            {signalNote && <p className="room-panel-note">{signalNote}</p>}
           </>
         );
       case 'floodMark':
@@ -1444,38 +1451,8 @@ export default function RoomExperience({
             </div>
           )}
 
-          {sceneNotice && !scenePreview && !sceneHistoryOpen && (
+          {sceneNotice && !sceneHistoryOpen && (
             <div className="room-scene-notice mono" role="status">{sceneNotice}</div>
-          )}
-
-          {scenePreview && (
-            <div className="room-confirm" role="dialog" aria-modal="true" aria-label={panels.scene.preview}>
-              <div className="room-confirm-card room-scene-card mono">
-                <h3>{panels.scene.preview}</h3>
-                {scenePreview.note && <p>{scenePreview.note}</p>}
-                <p className="room-panel-note">
-                  {panels.scene.objects} · {scenePreview.objects.length} · {locale === 'zh' ? '额外耗电' : 'extra draw'} {scenePreview.draw.toFixed(1)}%/h
-                </p>
-                <ul className="room-scene-list">
-                  {scenePreview.objects.map((item) => (
-                    <li key={item.id}>
-                      <span>{item.id}</span>
-                      <span>{item.kind}{item.text ? ` · ${item.text}` : ''}</span>
-                      <span>[{item.position.join(', ')}]</span>
-                    </li>
-                  ))}
-                </ul>
-                <details className="room-scene-source">
-                  <summary>{panels.scene.source}</summary>
-                  <pre>{scenePreview.source}</pre>
-                </details>
-                <p className="room-panel-note">{panels.scene.hint}</p>
-                <div className="room-actions">
-                  <button className="room-btn primary" type="button" onClick={applyScenePreview}>{panels.scene.apply}</button>
-                  <button className="room-btn" type="button" onClick={() => { setScenePreview(null); setSceneNotice(null); }}>{panels.scene.cancel}</button>
-                </div>
-              </div>
-            </div>
           )}
 
           {sceneHistoryOpen && (
@@ -1488,14 +1465,25 @@ export default function RoomExperience({
                 ) : (
                   <>
                     <ul className="room-scene-list">
-                      {layoutState.versions.map((item, index) => (
-                        <li key={item.id} className={item.id === layoutState.activeId ? 'active' : undefined}>
-                          <span>v{layoutState.versions.length - index}</span>
+                      {layoutState.versions.map((item) => (
+                        <li
+                          key={item.id}
+                          className={`room-scene-item${item.id === layoutState.activeId ? ' active' : ''}`}
+                          role="button"
+                          tabIndex={0}
+                          title={panels.scene.pickHint}
+                          onClick={() => selectScene(item.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectScene(item.id); }
+                          }}
+                        >
+                          <span>{versionLabel(layoutState, item)}</span>
                           <span>{item.note || item.objects.map((obj) => obj.text || obj.kind).join(' · ')}</span>
                           <span>{item.draw.toFixed(1)}%/h</span>
                         </li>
                       ))}
                     </ul>
+                    {!layoutState.activeId && <p className="room-panel-note">{panels.scene.reverted}</p>}
                     <details className="room-scene-source">
                       <summary>{panels.scene.source}</summary>
                       <pre>{layoutState.versions.find((item) => item.id === layoutState.activeId)?.source ?? ''}</pre>
@@ -1503,7 +1491,8 @@ export default function RoomExperience({
                   </>
                 )}
                 <div className="room-actions">
-                  <button className="room-btn primary" type="button" onClick={undoScene} disabled={layoutState.versions.length === 0}>{panels.scene.undo}</button>
+                  <button className="room-btn primary" type="button" onClick={() => selectScene(layoutState.versions[0]?.id ?? null)} disabled={layoutState.versions.length === 0 || layoutState.activeId === layoutState.versions[0]?.id}>{panels.scene.redo}</button>
+                  <button className="room-btn" type="button" onClick={() => selectScene(null)} disabled={!layoutState.activeId}>{panels.scene.original}</button>
                   <button className="room-btn" type="button" onClick={() => setSceneHistoryOpen(false)}>{copy.hud.cancel}</button>
                 </div>
               </div>

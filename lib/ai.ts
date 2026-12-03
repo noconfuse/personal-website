@@ -1,7 +1,7 @@
 import { getItem, getItems } from '@/lib/content';
 import { getSiteConfig, type Locale } from '@/config/site';
 import { MAX_PROGRAM_CODE_CHARS, PROGRAM_FILES, PROGRAM_FILE_NAMES, normalizeProgramFile } from '@/lib/program-files';
-import { MAX_SCENE_CODE_CHARS } from '@/components/room/scene-descriptors';
+import { FIXED_STYLE_TARGETS, LAMP_TARGETS, MAX_SCENE_CODE_CHARS, MAX_SCENE_OBJECTS } from '@/components/room/scene-descriptors';
 import { TOOLKIT_INDEX, TOOLKIT_TOOLS, findToolkitEntry, toolkitLabel } from '@/lib/toolkit-catalog';
 
 // P-9 的提示词全部在 lib/robot-prompts.ts；这里只保留通用对话（鹿码人）的提示词和工具定义
@@ -274,7 +274,15 @@ export const roomToolDefinitions: ToolDefinition[] = [
     type: 'function',
     function: {
       name: 'room_code',
-      description: `改造房间本身：用户说「加个霓虹灯」「摆个箱子」「放盏灯」「把刚才那个挪一下」「让它闪起来」时调用。写一段完整 JS，用受限 room API 创建对象，再交给房间预览；用户确认后才会真正加进场景。可用：room.text3d(text, {color,size,glow,position,draw,id}) 做霓虹文字；room.box({width,height,depth,color,position,rotation,scale,draw,id}) / room.sphere({radius,color,position,draw,id}) / room.torus({radius,tube,color,position,draw,id}) 做几何体；room.light({color,intensity,position,draw,id}) 做灯；room.add(desc) 添加；room.animate(descOrId, {type:'float'|'spin'|'pulse'|'flicker', axis:'x'|'y'|'z', amplitude, speed}) 做动画。position 是 [x,y,z] 米，屋子范围 x[-3,3] y[0,3] z[-3,3]，墙在 z=-2.6 附近。每个物件 draw 是每小时耗电，霓虹灯约 0.4，普通摆件 0.1。例子：const sign = room.text3d('3088', {color:'#ff4d6d', position:[-1.2,1.6,-2.4]}); room.add(sign); room.animate(sign, {type:'flicker', speed:1.2})。禁止 fetch/DOM/localStorage/import，代码最多 ${MAX_SCENE_CODE_CHARS} 字符。只会先预览，不要说已经装好了。`,
+      description: `改造房间本身：用户说「加个霓虹灯」「摆个箱子」「来个球形射灯」「换个氛围」「画张海报」「加点萤火」「把那个挪一下」「去掉那个」时调用。写一段增量 JS 补丁，在当前布局上直接生效；旧物件自动保留，不要重写整段。
+物件：room.text3d(text,{size,glow})；room.box({width,height,depth})、room.sphere({radius})、room.torus({radius,tube})、room.cylinder({radiusTop,radiusBottom,height,segments})、room.cone({radiusBottom,height})、room.crystal({radius})、room.plane({width,height})；room.poster({title,body,footer,style,bg,fg,width,height}) 用 Canvas 2D 当场画海报/屏幕/便签/抽象画，style 只能 poster/screen/note/art；room.particles({count,color,particleSize,spread,speed,particleKind}) 做星尘/萤火/雨丝，particleKind 只能 dust/firefly/rain；room.light({intensity})、room.spot({color,position,target,angle,intensity,distance})。
+通用选项：id、position:[x,y,z]、rotation:[x,y,z]、scale（数字或三元组）、color:'#rrggbb'、material（neon/metal/glass/wood/paper/matte）、opacity 0.15~1、emissive 0~3、draw（每小时耗电）。room.add(desc) 新增或按 id 覆盖；room.remove(id) 删除。必须用工厂函数造物件再 add，例如 room.add(room.cone({height:1.6,radiusBottom:0.5}))；不要写 room.add({shape:'cone',...}) 这种裸对象（字段不叫 shape，叫 kind，且缺很多必填项）。工厂函数的第二个参数可以放 id/position 等通用选项。
+固定结构：room.style(id,{color,opacity,open}) 改房间自带结构的表面，id 只能是 ${FIXED_STYLE_TARGETS.join('/')}，颜色 #rrggbb；只有 window 能改 opacity（0.1~1）与 open（0~1，开窗），其它结构只能改 color；room.resetStyle(id) 恢复原样。墙、窗、门只能改表面，不能拆、不能移动；说「刷墙」就用 room.style，不要用 mood 冒充。当前值见读数里的「固定结构表面」。
+原有灯具：room.lamp(id,{color,intensity,beam,shape,material}) 改屋里原有的灯本身，id 只能是 ${LAMP_TARGETS.join('/')}，颜色 #rrggbb；intensity 是 0~2 的亮度倍率（仍受电量档位限制，断电照样灭）。玩家说灯太暗/太亮/换光色，优先改现有的灯，别用 room.add 再添一盏挡光。只有 ceiling 能改 beam（point 全向/spot 聚光/glow 只留灯泡微光）、shape（cone/globe/ring/bare 灯泡外形）、material（filament 钨丝/frosted 磨砂/neon 霓虹），其它灯只能改 color 和 intensity；room.resetLamp(id) 恢复原样。当前值见读数里的「原有灯具」。整体换气氛才用 room.mood。
+动画：room.animate(id,{type:'float'|'spin'|'pulse'|'flicker'|'sweep',axis,amplitude,speed})；room.keyframes(id,[{t:0,position:[...]},{t:1,position:[...]}]) 做自定义循环轨迹，t 取 0~1。room.mood(name)：default/ktv/night/warm/cold。
+复合场景自己组合：圣诞树 = 一个 cone(绿色树身) + cylinder(树干) + sphere/crystal(顶部星星) + 若干小 sphere(彩灯) + particles(雪尘)，逐个 room.add；节日氛围用 room.mood('warm') 加暖色灯。房间本身的固定家具不用重造。
+坐标：房间 x[-3.2,3.2] y[0,2.55] z[-2.6,2.6]，天花板 y=2.55；玩家视点 (0,1.5,1.9) 朝 -Z。按玩家视角说方位：面前/正对着的墙 = z=-2.6（wall-back，有窗和书桌），身后/背后的墙 = z=+2.6（wall-front，画面里看不见），左手边 = x=-3.2，右手边 = x=+3.2，头顶 ≈ y2.4。id 里的 back/front 是坐标命名，和玩家感受相反；玩家说「身后的墙」就是 wall-front。放东西前先看读数里的房间地图和固定家具位置。
+限制：代码最多 ${MAX_SCENE_CODE_CHARS} 字符、最多 ${MAX_SCENE_OBJECTS} 件、总耗电最多 4%/小时；禁止 fetch/DOM/localStorage/import。读数里的「改造物件 x/${MAX_SCENE_OBJECTS}」是当前总数，快到上限就先 room.remove(id) 腾位置，别超了还说成功。补丁直接生效，不说预览或等确认；你看不到渲染结果，描述落点只引用代码里写的坐标，别凭空说位置。`,
       parameters: {
         type: 'object',
         properties: {
@@ -444,8 +452,8 @@ export function executeTool(name: string, argsJson: string, locale: Locale = 'zh
         : `Error: ${code.length} characters exceeds the ${MAX_SCENE_CODE_CHARS}-character scene limit; nothing was added. Please retry with shorter code.`;
     }
     return locale === 'zh'
-      ? '场景改动写好了，已经送到屋里预览。等用户点头才会真的装上去，不要说已经完成。'
-      : 'The room change is drafted and sent for preview. It is not installed until the user confirms; do not claim it is done.';
+      ? '场景补丁已经直接应用到屋里。用一句话说清改了什么，不要念代码，也不要说预览或等确认。'
+      : 'The scene patch has been applied to the room. Describe the change in one sentence; do not read out code or mention preview or confirmation.';
   }
 
   if (name === 'get_project_detail') {
