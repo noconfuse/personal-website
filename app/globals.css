@@ -807,3 +807,9 @@ html[data-room='on'] .chat-fab-wrap{z-index:260}
 /* 房间手稿面板：跳到独立阅读页 */
 .room-article-link{display:inline-flex;align-items:center;gap:6px;margin:18px 0 4px;color:#9fe3c6;font:500 12px/1.6 var(--mono);letter-spacing:.04em;border-bottom:1px solid rgba(127,227,192,.32);text-decoration:none;transition:color .2s,border-color .2s}
 .room-article-link:hover{color:#d8fff0;border-color:rgba(216,255,240,.6)}
+
+/* 无障碍文字层：视觉隐藏，但仍在 DOM 里可被读屏与爬虫读到 */
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);clip-path:inset(50%);white-space:nowrap;border:0}
+/* 关闭 JavaScript 时的兜底说明 */
+.room-noscript{max-width:640px;margin:120px auto;padding:0 24px;font:400 16px/1.9 var(--serif);color:#3f3d38}
+.room-noscript h1{margin:0 0 16px;font:700 34px/1.1 var(--serif);letter-spacing:-.03em}
