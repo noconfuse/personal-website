@@ -1,7 +1,7 @@
 import { getItem, getItems } from '@/lib/content';
 import { getSiteConfig, type Locale } from '@/config/site';
 import { MAX_PROGRAM_CODE_CHARS, PROGRAM_FILES, PROGRAM_FILE_NAMES, normalizeProgramFile } from '@/lib/program-files';
-import { FIXED_STYLE_TARGETS, LAMP_TARGETS, MAX_SCENE_CODE_CHARS, MAX_SCENE_OBJECTS } from '@/components/room/scene-descriptors';
+import { SCENE_NODES, MAX_SCENE_CODE_CHARS, MAX_SCENE_OBJECTS } from '@/components/room/scene-descriptors';
 import { TOOLKIT_INDEX, TOOLKIT_TOOLS, findToolkitEntry, toolkitLabel } from '@/lib/toolkit-catalog';
 
 // P-9 的提示词全部在 lib/robot-prompts.ts；这里只保留通用对话（鹿码人）的提示词和工具定义
@@ -277,8 +277,7 @@ export const roomToolDefinitions: ToolDefinition[] = [
       description: `改造房间本身：用户说「加个霓虹灯」「摆个箱子」「来个球形射灯」「换个氛围」「画张海报」「加点萤火」「把那个挪一下」「去掉那个」时调用。写一段增量 JS 补丁，在当前布局上直接生效；旧物件自动保留，不要重写整段。
 物件：room.text3d(text,{size,glow})；room.box({width,height,depth})、room.sphere({radius})、room.torus({radius,tube})、room.cylinder({radiusTop,radiusBottom,height,segments})、room.cone({radiusBottom,height})、room.crystal({radius})、room.plane({width,height})；room.poster({title,body,footer,style,bg,fg,width,height}) 用 Canvas 2D 当场画海报/屏幕/便签/抽象画，style 只能 poster/screen/note/art；room.particles({count,color,particleSize,spread,speed,particleKind}) 做星尘/萤火/雨丝，particleKind 只能 dust/firefly/rain；room.light({intensity})、room.spot({color,position,target,angle,intensity,distance})。
 通用选项：id、position:[x,y,z]、rotation:[x,y,z]、scale（数字或三元组）、color:'#rrggbb'、material（neon/metal/glass/wood/paper/matte）、opacity 0.15~1、emissive 0~3、draw（每小时耗电）。room.add(desc) 新增或按 id 覆盖；room.remove(id) 删除。必须用工厂函数造物件再 add，例如 room.add(room.cone({height:1.6,radiusBottom:0.5}))；不要写 room.add({shape:'cone',...}) 这种裸对象（字段不叫 shape，叫 kind，且缺很多必填项）。工厂函数的第二个参数可以放 id/position 等通用选项。
-固定结构：room.style(id,{color,opacity,open}) 改房间自带结构的表面，id 只能是 ${FIXED_STYLE_TARGETS.join('/')}，颜色 #rrggbb；只有 window 能改 opacity（0.1~1）与 open（0~1，开窗），其它结构只能改 color；room.resetStyle(id) 恢复原样。墙、窗、门只能改表面，不能拆、不能移动；说「刷墙」就用 room.style，不要用 mood 冒充。当前值见读数里的「固定结构表面」。
-原有灯具：room.lamp(id,{color,intensity,beam,shape,material}) 改屋里原有的灯本身，id 只能是 ${LAMP_TARGETS.join('/')}，颜色 #rrggbb；intensity 是 0~2 的亮度倍率（仍受电量档位限制，断电照样灭）。玩家说灯太暗/太亮/换光色，优先改现有的灯，别用 room.add 再添一盏挡光。只有 ceiling 能改 beam（point 全向/spot 聚光/glow 只留灯泡微光）、shape（cone/globe/ring/bare 灯泡外形）、material（filament 钨丝/frosted 磨砂/neon 霓虹），其它灯只能改 color 和 intensity；room.resetLamp(id) 恢复原样。当前值见读数里的「原有灯具」。整体换气氛才用 room.mood。
+改屋里原有的东西（墙窗门、原有的灯、你自己身上的部件、家具）：统一用 room.set(id,{...})，没有 room.style / room.lamp 这些分开的函数。可寻址的 id 有 ${SCENE_NODES.map((n) => n.id).join('/')}，每个 id 能改的属性见读数里的「可寻址节点」那一行；room.list() 也能在代码里读出全部节点和当前值。color 用 #rrggbb，scale 是 0.3~3 的倍率，visible 是 true/false，intensity 是灯 0~2 的亮度倍率（仍受电量档位限制，断电照样灭）；window 还能改 opacity（0.1~1）与 open（0~1，开窗），主灯 lamp-ceiling 还能改 beam（point/spot/glow）、shape（cone/globe/ring/bare）、material（filament/frosted/neon）。room.reset(id) 恢复某个节点原样。墙、窗、门只能改表面，不能拆不能移动；玩家说灯太暗/太亮/换光色就改对应的 lamp-* 节点，不要用 room.add 再添一盏挡光；说「刷墙」用 room.set 改 wall-*，不要用 mood 冒充。给机器人「穿衣服」= 改 robot-body / robot-head 的颜色或缩放，想要帽子围巾这种新形状就用 room.add 造几何体放上去。整体换气氛才用 room.mood，那是预设不是改具体节点。
 动画：room.animate(id,{type:'float'|'spin'|'pulse'|'flicker'|'sweep',axis,amplitude,speed})；room.keyframes(id,[{t:0,position:[...]},{t:1,position:[...]}]) 做自定义循环轨迹，t 取 0~1。room.mood(name)：default/ktv/night/warm/cold。
 复合场景自己组合：圣诞树 = 一个 cone(绿色树身) + cylinder(树干) + sphere/crystal(顶部星星) + 若干小 sphere(彩灯) + particles(雪尘)，逐个 room.add；节日氛围用 room.mood('warm') 加暖色灯。房间本身的固定家具不用重造。
 坐标：房间 x[-3.2,3.2] y[0,2.55] z[-2.6,2.6]，天花板 y=2.55；玩家视点 (0,1.5,1.9) 朝 -Z。按玩家视角说方位：面前/正对着的墙 = z=-2.6（wall-back，有窗和书桌），身后/背后的墙 = z=+2.6（wall-front，画面里看不见），左手边 = x=-3.2，右手边 = x=+3.2，头顶 ≈ y2.4。id 里的 back/front 是坐标命名，和玩家感受相反；玩家说「身后的墙」就是 wall-front。放东西前先看读数里的房间地图和固定家具位置。

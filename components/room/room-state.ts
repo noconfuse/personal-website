@@ -11,7 +11,7 @@ import { getMusicState } from './music-player';
 import { getComputerPower } from './computer-power';
 import { canReachComputer } from './pc-link';
 import { getLayoutState, layoutDraw, versionLabel } from './room-layout';
-import type { SceneFixedEdit, SceneLampEdit, SceneMood } from './scene-descriptors';
+import type { SceneMood, SceneNodeEdit } from './scene-descriptors';
 
 /** 给 P-9 的固定空间参照：它看不见画面，只能靠这份地图判断「左边/后面/头顶」 */
 const ROOM_MAP_ZH = [
@@ -721,10 +721,8 @@ export type RoomContext = {
   sceneDraw: number;
   /** 当前场景改造的物件清单（只给前几件看）；P-9 按 id 做增量补丁，旧物件自动保留 */
   sceneObjects?: Array<{ id: string; kind: string; text?: string; color?: string; position: number[] }>;
-  /** 固定结构的当前表面状态，P-9 按 id 改墙/窗/门 */
-  sceneFixed?: SceneFixedEdit[];
-  /** 原有灯具的当前状态，P-9 按 id 改灯本身而不是加新灯 */
-  sceneLamps?: SceneLampEdit[];
+  /** 统一节点编辑表：墙窗门、灯、机器人、家具的当前状态都在这里，P-9 用 room.set(id) 改 */
+  sceneNodes?: SceneNodeEdit[];
   /** 物件总数与全部 id：服务端预检靠它判断「物件太多」，不塞进提示词 */
   sceneObjectCount?: number;
   sceneObjectIds?: string[];
@@ -792,8 +790,7 @@ export function getRoomContext(locale: 'zh' | 'en'): RoomContext {
     works: state.works,
     followChargesLeft: followChargesLeft(state),
     sceneDraw: round(layoutDraw()),
-    sceneFixed: active?.edits ?? [],
-    sceneLamps: active?.lamps ?? [],
+    sceneNodes: active?.nodes ?? [],
     sceneMood: active?.mood,
     sceneVersion: active ? versionLabel(layout, active) : undefined,
     sceneVersionCount: layout.versions.length,

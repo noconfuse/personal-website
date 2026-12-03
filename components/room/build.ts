@@ -7,8 +7,9 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { HotspotId } from './copy';
 import type { RoomCanvases } from './textures';
+import { SCENE_NODES } from './scene-descriptors';
 import type {
-  FixedStyleTarget, LampBeam, LampMaterial, LampShape, SceneFixedEdit, SceneLampEdit, SceneMood, SceneRunResult,
+  LampBeam, LampMaterial, LampShape, SceneMood, SceneNodeEdit, SceneRunResult,
 } from './scene-descriptors';
 import { createSceneObjectLayer, type SceneObjectLayer } from './scene-objects';
 
@@ -257,6 +258,71 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
     return material;
   }
 
+  /**
+   * 统一寻址的可编辑实体：每个 id 对应一组对象与专属材质副本。
+   * 材质必须是克隆的——家具大量共享 MAT.wood / MAT.metal，直接改色会污染整屋。
+   */
+  type EditablePart = {
+    objects: THREE.Object3D[];
+    mats: Array<{ mat: THREE.MeshStandardMaterial | THREE.MeshBasicMaterial; base: number }>;
+    baseScale: THREE.Vector3;
+    baseVisible: boolean;
+    basePosition: THREE.Vector3;
+    /** 局部包围盒中心：家具子件多用绝对坐标，缩放时用它补偿位移，避免家具跑位 */
+    center: THREE.Vector3;
+  };
+  const editableParts = new Map<string, EditablePart>();
+  const FURNITURE_NODE_IDS = new Set(
+    SCENE_NODES.filter((node) => node.kind === 'furniture').map((node) => node.id),
+  );
+  /** 给若干对象建独立材质副本并登记，供 room.set 改色/缩放/显隐 */
+  function trackEditableObjects(id: string, targets: THREE.Object3D[]): void {
+    if (editableParts.has(id) || targets.length === 0) return;
+    const mats: EditablePart['mats'] = [];
+    for (const target of targets) {
+      target.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh) || obj.material === hitMaterial) return;
+        const replace = (mat: THREE.Material): THREE.Material => {
+          if (mat !== hitMaterial && (mat instanceof THREE.MeshStandardMaterial || mat instanceof THREE.MeshBasicMaterial)) {
+            const copy = mat.clone();
+            mats.push({ mat: copy, base: copy.color.getHex() });
+            // 同步 hover 发光与配电箱指示灯的引用，否则克隆后旧材质仍在动、新材质没反应
+            if (copy instanceof THREE.MeshStandardMaterial) {
+              for (const glow of glows) if (glow.material === mat) glow.material = copy;
+              if (breakerLed === mat) breakerLed = copy;
+            }
+            return copy;
+          }
+          return mat;
+        };
+        obj.material = Array.isArray(obj.material) ? obj.material.map(replace) : replace(obj.material);
+      });
+    }
+    const first = targets[0];
+    // 单个 mesh（机器人部件）几何以自身原点居中，center 视为 0，不做位移补偿；
+    // 家具 group 的子件多用绝对坐标，取包围盒中心，缩放时补偿位移避免跑位。
+    let center = new THREE.Vector3();
+    if (targets.length > 1 || (first instanceof THREE.Group && first.children.length > 1)) {
+      const box = new THREE.Box3();
+      for (const target of targets) box.expandByObject(target);
+      center = box.getCenter(new THREE.Vector3()).sub(first.position);
+      // 家具在原点时上面就是局部中心；有位移的 group 也得到局部中心
+    }
+    editableParts.set(id, {
+      objects: targets,
+      mats,
+      baseScale: first.scale.clone(),
+      baseVisible: first.visible,
+      basePosition: first.position.clone(),
+      center,
+    });
+  }
+  /** 家具统一从 register 登记（门/窗由 fixedParts 管，机器人单独处理） */
+  function trackEditable(id: string, group: THREE.Object3D): void {
+    if (!FURNITURE_NODE_IDS.has(id)) return;
+    trackEditableObjects(id, [group]);
+  }
+
   function register(id: HotspotId, parent: THREE.Object3D, center: [number, number, number], size: [number, number, number]) {
     const hit = box(size[0], size[1], size[2], hitMaterial);
     hit.position.set(center[0], center[1], center[2]);
@@ -264,6 +330,8 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
     hit.layers.set(1);
     parent.add(hit);
     hotspots.push({ id, target: hit });
+    // 家具类 hotspot 同时登记为可寻址节点（门/窗由 fixedParts 管，机器人单独处理）
+    trackEditable(id, parent);
   }
 
   /* ---- 房间本体 ---- */
@@ -569,6 +637,7 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
 
   shade(bed, true, true);
   scene.add(bed);
+  trackEditable('bed', bed);
 
   /* ---- 爬梯：踩着它就能顶开天窗 ---- */
 
@@ -644,6 +713,7 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
 
   shade(desk, true, true);
   scene.add(desk);
+  trackEditable('desk', desk);
 
   /* ---- 电脑主机 + 屏幕 ---- */
 
@@ -996,6 +1066,7 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   ad.rotation.y = -Math.PI / 2 - 0.05;
   posters.add(ad);
   scene.add(posters);
+  trackEditable('poster', posters);
 
   // 告示和旧广告是两张纸，点开要各说各的
   register('notice', posters, [1.2, 1.44, -2.5], [0.8, 0.95, 0.4]);
@@ -1308,6 +1379,11 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   face.castShadow = false;
   face.receiveShadow = false;
   scene.add(robot);
+  // 机器人部件也纳入统一寻址；core 走供电驱动的 coreOverride，其余建材质副本
+  trackEditableObjects('robot-body', [torso]);
+  trackEditableObjects('robot-head', [head]);
+  trackEditableObjects('robot-visor', [visor]);
+  trackEditableObjects('robot-antenna', [antenna]);
 
   register('robot', robot, [0, 0.85, 0.05], [0.8, 1.5, 0.6]);
   // 胸口核心就是电源开关，碰撞盒放到身体盒子前面一点点，保证能点到
@@ -1896,13 +1972,13 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
     });
   }
 
-  /** room.style(id, ...) 的目标：只碰专属材质副本，绝不改共享 MAT */
+  /** room.set(id, ...) 的结构目标：只碰专属材质副本，绝不改共享 MAT */
   type FixedPart = {
     mats: THREE.MeshStandardMaterial[];
     baseColor: number;
     setOpen?: (open: number) => void;
   };
-  const fixedParts: Record<FixedStyleTarget, FixedPart> = {
+  const fixedParts: Record<string, FixedPart> = {
     'wall-back': { mats: [wallFaceMats.back], baseColor: wallFaceMats.back.color.getHex() },
     'wall-left': { mats: [wallFaceMats.left], baseColor: wallFaceMats.left.color.getHex() },
     'wall-right': { mats: [wallFaceMats.right], baseColor: wallFaceMats.right.color.getHex() },
@@ -1924,55 +2000,93 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
     });
   }
   const windowBaseOpacity = windowGlassMat.opacity;
-  function applyFixedEdits(edits: SceneFixedEdit[] = []): void {
+  const LAMP_IDS = ['ceiling', 'monitor', 'window', 'sky'] as const;
+
+  /**
+   * 统一应用节点编辑表：一份 nodes 同时驱动结构、灯、机器人和家具。
+   * 先把各类恢复到基态，再逐条按 id 覆盖；这样 room.reset(id) 只要不写该 id 就生效。
+   */
+  function applyNodeEdits(nodes: SceneNodeEdit[] = []): void {
+    // 结构复位
     for (const part of Object.values(fixedParts)) {
       for (const mat of part.mats) mat.color.setHex(Number(mat.userData.baseColor) || 0xffffff);
       part.setOpen?.(0);
     }
     windowGlassMat.opacity = windowBaseOpacity;
     windowGlassMat.transparent = true;
-    for (const edit of edits) {
-      const part = fixedParts[edit.id];
-      if (!part) continue;
-      if (edit.color) for (const mat of part.mats) mat.color.set(edit.color);
-      if (edit.id === 'window') {
-        if (edit.opacity !== undefined) {
-          const opacity = Math.min(1, Math.max(0.1, edit.opacity));
-          windowGlassMat.opacity = opacity;
-          windowGlassMat.transparent = opacity < 1;
-        }
-        if (edit.open !== undefined) part.setOpen?.(Math.min(1, Math.max(0, edit.open)));
-      }
-    }
-  }
-
-  function applyLampEdits(lamps: SceneLampEdit[] = []): void {
-    lampState.ceiling = freshLamp();
-    lampState.monitor = freshLamp();
-    lampState.window = freshLamp();
-    lampState.sky = freshLamp();
-    for (const edit of lamps) {
-      const state = lampState[edit.id];
-      if (!state) continue;
-      if (edit.color) state.color = new THREE.Color(edit.color);
-      if (edit.intensity !== undefined) state.intensity = edit.intensity;
-      if (edit.id === 'ceiling') {
-        if (edit.beam) state.beam = edit.beam;
-        if (edit.material) state.material = edit.material;
-        if (edit.shape) {
-          state.shape = edit.shape;
-          const nextGeo = bulbShapes[edit.shape]();
-          const oldGeo = bulb.geometry;
-          bulb.geometry = nextGeo;
-          if (oldGeo !== originalBulbGeo) oldGeo.dispose();
-        }
-      }
-    }
-    // 没有编辑形状时恢复到原来的小灯泡
-    if (!lampState.ceiling.shape && bulb.geometry !== originalBulbGeo) {
+    // 灯复位
+    for (const id of LAMP_IDS) lampState[id] = freshLamp();
+    if (bulb.geometry !== originalBulbGeo) {
       const oldGeo = bulb.geometry;
       bulb.geometry = originalBulbGeo;
       oldGeo.dispose();
+    }
+    // 家具 / 机器人部件复位
+    editableParts.forEach((part) => {
+      for (const entry of part.mats) entry.mat.color.setHex(entry.base);
+      for (const obj of part.objects) {
+        obj.scale.copy(part.baseScale);
+        obj.position.copy(part.basePosition);
+        obj.visible = part.baseVisible;
+      }
+    });
+    // 机器人核心：无编辑则用供电默认色，由 update 每帧接管
+    coreOverride = null;
+
+    for (const edit of nodes) {
+      const id = edit.id;
+      if (fixedParts[id]) {
+        const part = fixedParts[id];
+        if (edit.color) for (const mat of part.mats) mat.color.set(edit.color);
+        if (id === 'window') {
+          if (edit.opacity !== undefined) {
+            const opacity = Math.min(1, Math.max(0.1, edit.opacity));
+            windowGlassMat.opacity = opacity;
+            windowGlassMat.transparent = opacity < 1;
+          }
+          if (edit.open !== undefined) part.setOpen?.(Math.min(1, Math.max(0, edit.open)));
+        }
+        continue;
+      }
+      if (id.startsWith('lamp-')) {
+        const key = id.slice(5) as typeof LAMP_IDS[number];
+        const state = lampState[key];
+        if (!state) continue;
+        if (edit.color) state.color = new THREE.Color(edit.color);
+        if (edit.intensity !== undefined) state.intensity = edit.intensity;
+        if (key === 'ceiling') {
+          if (edit.beam) state.beam = edit.beam;
+          if (edit.material) state.material = edit.material;
+          if (edit.shape) {
+            state.shape = edit.shape;
+            const nextGeo = bulbShapes[edit.shape]();
+            const oldGeo = bulb.geometry;
+            bulb.geometry = nextGeo;
+            if (oldGeo !== originalBulbGeo) oldGeo.dispose();
+          }
+        }
+        continue;
+      }
+      if (id === 'robot-core') {
+        if (edit.color) { try { coreOverride = new THREE.Color(edit.color); } catch { coreOverride = null; } }
+        continue;
+      }
+      const part = editableParts.get(id);
+      if (!part) continue;
+      if (edit.color) for (const entry of part.mats) entry.mat.color.set(edit.color);
+      if (edit.visible !== undefined) for (const obj of part.objects) obj.visible = edit.visible;
+      if (edit.scale !== undefined) {
+        const s = Math.min(3, Math.max(0.3, edit.scale));
+        for (const obj of part.objects) {
+          obj.scale.set(part.baseScale.x * s, part.baseScale.y * s, part.baseScale.z * s);
+          // 缩放后补偿位移，让家具围绕自身中心变化而不是飞向原点
+          obj.position.set(
+            part.basePosition.x + part.center.x * (1 - s),
+            part.basePosition.y + part.center.y * (1 - s),
+            part.basePosition.z + part.center.z * (1 - s),
+          );
+        }
+      }
     }
   }
 
@@ -1982,14 +2096,12 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
     custom: {
       apply: (result) => {
         objectLayer.apply(result);
-        applyFixedEdits(result.edits ?? []);
-        applyLampEdits(result.lamps ?? []);
+        applyNodeEdits(result.nodes ?? []);
         applyMood(result.mood ?? 'default');
       },
       clear: () => {
         objectLayer.clear();
-        applyFixedEdits([]);
-        applyLampEdits([]);
+        applyNodeEdits([]);
         applyMood('default');
       },
     },

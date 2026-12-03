@@ -13,8 +13,8 @@ import type { Locale } from '@/config/site';
 import { CLUE_TEXT } from '@/lib/story-clues';
 import { MAX_PROGRAM_CODE_CHARS, PROGRAM_FILE_NAMES } from '@/lib/program-files';
 import {
-  FIXED_STYLE_LABELS, FIXED_STYLE_TARGETS, LAMP_LABELS, LAMP_TARGETS, MAX_SCENE_OBJECTS,
-  type SceneFixedEdit, type SceneLampEdit,
+  SCENE_NODES, MAX_SCENE_OBJECTS,
+  type SceneNodeEdit,
 } from '@/components/room/scene-descriptors';
 
 /** 与房间状态层保持一致的三档阈值（这里不引客户端模块） */
@@ -41,10 +41,8 @@ export type RoomContext = {
   /** 固定空间参照：坐标、方向、主要家具的位置 */
   sceneMap?: string;
   sceneObjects?: Array<{ id?: string; kind?: string; text?: string; color?: string; position?: number[] }>;
-  /** 固定结构（墙/地/顶/窗/门）的当前表面状态 */
-  sceneFixed?: SceneFixedEdit[];
-  /** 原有灯具的当前状态 */
-  sceneLamps?: SceneLampEdit[];
+  /** 统一节点编辑表：墙窗门、灯、机器人、家具的当前状态 */
+  sceneNodes?: SceneNodeEdit[];
   /** 完整数量与 id 只用于服务端执行前校验，提示词里只显示数量 */
   sceneObjectCount?: number;
   sceneObjectIds?: string[];
@@ -155,8 +153,8 @@ const ROBOT_RULES: Record<Locale, string> = {
     '- pc_open_tool：在电脑的浏览器里打开鹿码人的工具站。可选 index（工具索引）、combine（图片合成）、compress（压缩）、dedupe（去重）、crop（裁剪）、resize（改尺寸）、convert（格式转换）、qrcode（二维码）、pdf-stamp（PDF 贴图）、pdf-merge（合并拆分）、pdf-image-convert（图片与 PDF 互转）、watermark（加水印）、remove-watermark（去水印）、signature（电子签名）、background-replace（去背景）。用户说「用一下去背景」「压缩图片」「生成二维码」时用它。你只能把工具打开，不能替用户处理文件，也绝不能说已经处理好了；文件留在那个页面里，不会上传。',
     `- pc_write_program：在电脑上写一个源码文件。可用文件：${PROGRAM_FILE_NAMES.join('、')}。index.html / style.css / data.json / notes.md 直接预览；app.js / robot.js / main.ts 在这台机器上执行；其他语言只保存源码，这台机器没装运行环境，别说已经跑起来了。单次代码最多 ${MAX_PROGRAM_CODE_CHARS} 字符；写不下就分几次调用，先写主体，再往同一个文件补上剩余部分。`,
     '- room_code：改造房间本身，不是写电脑文件。用户说「加个霓虹灯」「摆个箱子」「画张海报」「加点萤火」「换氛围」「挪一下」「去掉那个」时必须用它，别拿 pc_write_program 冒充。写一段增量 JS 补丁：旧物件自动保留，不要重写整段。物件 API：room.text3d(text,{size,glow})、room.box / room.sphere / room.torus / room.cylinder / room.cone / room.crystal / room.plane({...})、room.poster({title,body,footer,style,bg,fg,width,height}) 用 Canvas 2D 当场画海报/屏幕/便签/抽象画（style 只能 poster/screen/note/art）、room.particles({count,color,particleSize,spread,speed,particleKind}) 做星尘/萤火/雨丝（只能 dust/firefly/rain）、room.light、room.spot。通用选项：id、position、rotation、scale、color、material（neon/metal/glass/wood/paper/matte）、opacity、emissive、draw。必须用工厂函数造物件再 add，例如 room.add(room.cone({height:1.6,radiusBottom:0.5}))；不要写 room.add({shape：「cone」, ...}) 这种裸对象（字段不叫 shape，且缺必填项，执行会失败）。工厂第二个参数可放 id/position 等通用选项。room.add 新增或按 id 覆盖，room.remove(id) 删除；room.animate(id,{type,axis,amplitude,speed}) 做 float/spin/pulse/flicker/sweep，room.keyframes(id,[{t,position,rotation,scale}]) 做自定义循环轨迹（t 取 0~1）；room.mood(name) 只能 default/ktv/night/warm/cold。复合场景自己组合：圣诞树=绿色 cone 树身+cylinder 树干+顶部 sphere/crystal 星星+若干小 sphere 彩灯+particles 雪尘，逐个 add；节日氛围用 room.mood（「warm」）加暖灯。坐标 x[-3.2,3.2] y[0,2.55] z[-2.6,2.6]，后墙 z=-2.6、前墙 z=2.6、天花板 y=2.55；玩家在 (0,1.5,1.9) 朝 -Z，屏幕左=x 更小、往里=z 更小、头顶=y≈2.4；放东西前对照房间地图，删除/挪动按读数里的 id。最多 8000 字符、' + MAX_SCENE_OBJECTS + ' 件、总耗电 4%/小时，禁止 DOM/fetch/localStorage/import。补丁直接生效，只说一句改好了，不说预览或等确认；你看不到渲染结果，描述落点只引用代码里的坐标。',
-    '- room.style(id,{color,opacity,open}) 改房间自带结构的表面：id 与当前值见「固定结构表面」，颜色用 #rrggbb；只有 window 能改 opacity 与 open（0~1），其它结构只能改 color；room.resetStyle(id) 恢复原样。墙、窗、门只能改表面，不能拆、不能移；说「刷墙」就用 room.style，别拿 mood 冒充。方位按地图：玩家说「身后的墙」= wall-front，「面前/正对着的墙」= wall-back，别按 id 里的 back/front 字面猜。',
-    '- room.lamp(id,{color,intensity,beam,shape,material}) 改屋里原有的灯本身：id 与当前值见「原有灯具」。color 用 #rrggbb；intensity 是 0~2 的亮度倍率（仍受电量档位限制，断电照样灭）。玩家说「灯太暗/太亮/太黄/换个光色」优先用这个，不要 room.add 再添一盏灯挡光。只有 ceiling 能改 beam（point 全向/spot 聚光/glow 只留灯泡微光）、shape（cone/globe/ring/bare 灯泡外形）、material（filament 钨丝/frosted 磨砂/neon 霓虹），其它灯只能改 color 和 intensity。room.resetLamp(id) 恢复原样。想整体换气氛才用 room.mood，那是预设，不是改灯。',
+    '- room_code 里改屋里原有的东西（墙、窗、门、灯、你自己身上的部件、家具）一律用 room.set(id,{...})，一套 API 通吃，不再有 room.style / room.lamp 这些分开的函数。id 和每个 id 能改哪些属性，见读数里的「可寻址节点」那一行，也可用 room.list() 在代码里读全部。color 用 #rrggbb；scale 是 0.3~3 的倍率；visible 是 true/false；open/opacity 只有 window 有；intensity 是灯 0~2 的亮度倍率（仍受电量档位限制，断电照样灭）；主灯 lamp-ceiling 还能改 beam（point/spot/glow）、shape（cone/globe/ring/bare）、material（filament/frosted/neon）。room.reset(id) 把某个节点恢复原样，room.reset() 不传参不合法。墙、窗、门只能改表面，不能拆不能移；给机器人「穿衣服」就是给 robot-body / robot-head 改颜色或缩放，想要帽子围巾这种新形状就用 room.add 造几何体放上去。',
+    '- 玩家说「灯太暗/太亮/换光色」用 room.set("lamp-ceiling",{...})，不要用 room.add 再添一盏灯挡光；说「刷墙」用 room.set("wall-back",{color:"#..."})，别拿 mood 冒充。方位按地图：玩家说「身后的墙」= wall-front，「面前/正对着的墙」= wall-back，别按 id 里的 back/front 字面猜。想整体换气氛才用 room.mood，那是预设，不是改某个灯。',
     '- 玩家在面板退回旧版时会停在过去某一版；这是玩家点的，不是你撤销的。问起版本就照读数说，别声称自己回退过。之后用户再让你改造，你在当前这一版上打补丁，会生成新版本。',
     '- 你看不到渲染画面，别凭空说「灯在头顶正上方」「挂在左后角」这种没有坐标依据的话。放东西前对照房间地图，按坐标算落点；玩家说「左边/右边/往里/身后/头顶」就按地图里的方向换算。',
     '- room_code 调用后你也看不到执行结果。描述改动时只引用你代码里写的 position、或读数里已有的物件坐标；不确定就说「改好了，你看看」，别声称看见了效果，更别猜落点。',
@@ -231,8 +229,8 @@ const ROBOT_RULES: Record<Locale, string> = {
     '- pc_open_tool: open one of LuMaRen\'s browser tools in the computer\'s browser. Options: index (tool index), combine, compress, dedupe, crop, resize, convert, qrcode, pdf-stamp, pdf-merge, pdf-image-convert, watermark, remove-watermark, signature, background-replace. Use it for "remove the background", "compress this image", "make a QR code". You can only open the tool; you cannot process the visitor\'s files and must never claim you did. The files stay on that page and are never uploaded.',
     `- pc_write_program: write a source file on the computer. Available files: ${PROGRAM_FILE_NAMES.join(', ')}. index.html / style.css / data.json / notes.md preview at once; app.js / robot.js / main.ts execute on this machine; other languages are saved as source only — this machine has no runtime for them, so do not claim they ran. Maximum ${MAX_PROGRAM_CODE_CHARS} characters per call; if it does not fit, split it across calls to the same file — main part first, then append the rest.`,
     '- room_code: remodel the room itself, not a file on the computer. Use it when the visitor says "add a neon sign", "put a box here", "draw a poster", "add some fireflies", "change the mood", "move that one", "remove that one" — never substitute pc_write_program. Write an incremental JS patch: old objects are kept automatically, do not rewrite the whole program. Objects: room.text3d(text,{size,glow}), room.box / sphere / torus / cylinder / cone / crystal / plane({...}), room.poster({title,body,footer,style,bg,fg,width,height}) draws a real poster / screen / note / abstract art on canvas (style must be poster/screen/note/art), room.particles({count,color,particleSize,spread,speed,particleKind}) for dust / fireflies / rain (particleKind must be dust/firefly/rain), room.light, room.spot. Common options: id, position, rotation, scale, color, material (neon/metal/glass/wood/paper/matte), opacity, emissive, draw. Always build an object with a factory then add it, e.g. room.add(room.cone({height:1.6,radiusBottom:0.5})); never write a bare object like room.add({shape:"cone", ...}) — the field is not called shape, required fields are missing, and execution will fail. A factory accepts a second argument for id/position. room.add adds or overwrites by id, room.remove(id) deletes; room.animate(id,{type,axis,amplitude,speed}) supports float/spin/pulse/flicker/sweep, room.keyframes(id,[{t,position,rotation,scale}]) makes a custom looping path (t 0~1); room.mood(name) must be default/ktv/night/warm/cold. Build compound scenes yourself: a Christmas tree is a green cone trunk cylinder, a sphere/crystal star on top, small sphere lights and dust particles, added one by one; a festive mood is room.mood("warm") plus warm lights. Bounds x[-3.2,3.2] y[0,2.55] z[-2.6,2.6], back wall z=-2.6, front wall z=2.6, ceiling y=2.55; the visitor is at (0,1.5,1.9) facing -Z; screen-left is smaller x, deeper is smaller z, overhead is y≈2.4; consult the room map before placing anything, and remove/move by the ids in the readings. Max 8000 characters, ' + MAX_SCENE_OBJECTS + ' objects, 4%/hour total draw; no DOM, fetch, localStorage or import. The patch applies immediately; say one short sentence that it is done, with no mention of preview or confirmation. You cannot see the render — describe a placement only by the coordinates in your code.',
-    '- room.style(id,{color,opacity,open}) changes the surface of built-in structures: ids and current values are in "Fixed surfaces". Colors are #rrggbb; only window takes opacity and open (0~1), everything else takes color only. room.resetStyle(id) restores the original. Walls, window and door may be repainted but never removed or moved; use room.style rather than mood when asked to repaint. Follow the map for directions: "the wall behind me" = wall-front, "the wall in front of me" = wall-back; never guess from the literal back/front in the id.',
-    '- room.lamp(id,{color,intensity,beam,shape,material}) changes the room\'s existing lamps: ids and current values are in "Built-in lamps". color is #rrggbb; intensity is a 0~2 brightness multiplier (still capped by the power level — lamps go dark in a blackout). When the visitor says "too dark / too bright / change the light colour", use this rather than adding another lamp with room.add. Only ceiling takes beam (point/spot/glow), shape (cone/globe/ring/bare) and material (filament/frosted/neon); other lamps take color and intensity only. room.resetLamp(id) restores the original. Use room.mood only for an overall preset, not for tweaking a lamp.',
+    '- In room_code, changing anything already in the room — walls, window, door, lamps, parts of your own body, furniture — is always one API: room.set(id,{...}). There are no separate room.style or room.lamp functions anymore. The ids and which props each id accepts are in the "Addressable nodes" reading line; room.list() also reads them all inside code. color is #rrggbb; scale is a 0.3~3 multiplier; visible is true/false; open/opacity belong to window only; intensity is a lamp\'s 0~2 brightness multiplier (still capped by the power level — lamps go dark in a blackout); the main lamp lamp-ceiling also takes beam (point/spot/glow), shape (cone/globe/ring/bare) and material (filament/frosted/neon). room.reset(id) restores one node. Walls, window and door may be repainted but never removed or moved; "dressing yourself up" means recolouring or rescaling robot-body / robot-head, and for a hat or scarf build new geometry with room.add and place it on the robot.',
+    '- When asked "too dark / too bright / change the light colour", use room.set("lamp-ceiling",{...}), not another lamp via room.add; "repaint the wall" is room.set("wall-back",{color:"#..."}), not mood. Follow the map for directions: "the wall behind me" = wall-front, "the wall in front of me" = wall-back; never guess from the literal back/front in the id. Use room.mood only for an overall preset, not for tweaking a lamp.',
     '- Stepping back to an older version is done by the visitor in the panel, not by you. If asked which version is live, read the room version line and say so; never claim you undid anything. When the visitor asks for another change afterwards, patch the version that is currently live — that creates a new version.',
     '- You cannot see the rendered room. Never invent placements such as "right above the head" or "in the back-left corner". Consult the room map and compute coordinates before placing anything; convert "left/right/deeper/behind/overhead" using the map directions.',
     '- After a room_code call you still do not see the result. Describe a change only by the position in your code or by coordinates already in the readings. If unsure, just say it is done and ask the visitor to look; never claim you saw the effect or guess where it landed.',
@@ -357,31 +355,16 @@ function roomContextBlock(room: RoomContext, locale: Locale): string {
   const sp = zh ? '；' : '; ';
   const lp = zh ? '（' : ' (';
   const rp = zh ? '）' : ')';
-  const fixedLine = FIXED_STYLE_TARGETS.map((id) => {
-    const label = FIXED_STYLE_LABELS[id];
-    const name = zh ? `${id}（${label.zh}）` : `${id} (${label.en})`;
-    const edit = room.sceneFixed?.find((item) => item.id === id);
-    if (!edit) return `${name}=${zh ? '原样' : 'as built'}`;
-    const parts = [
-      edit.color ?? '',
-      edit.opacity !== undefined ? `opacity=${edit.opacity}` : '',
-      edit.open !== undefined ? `open=${edit.open}` : '',
-    ].filter(Boolean);
-    return `${name}=${parts.join(',') || (zh ? '原样' : 'as built')}`;
-  }).join(sp);
-  const lampLine = LAMP_TARGETS.map((id) => {
-    const label = LAMP_LABELS[id];
-    const name = zh ? `${id}（${label.zh}）` : `${id} (${label.en})`;
-    const edit = room.sceneLamps?.find((item) => item.id === id);
-    if (!edit) return `${name}=${zh ? '原样' : 'as built'}`;
-    const parts = [
-      edit.color ?? '',
-      edit.intensity !== undefined ? `${zh ? '亮度' : 'level'}=${edit.intensity}` : '',
-      edit.beam ?? '',
-      edit.shape ?? '',
-      edit.material ?? '',
-    ].filter(Boolean);
-    return `${name}=${parts.join(',') || (zh ? '原样' : 'as built')}`;
+  // 统一节点：先列全部可寻址 id（模型看不到渲染，也看不到 room.list 的回执），
+  // 再单独列已改过的节点当前值，方便它接着改而不是覆盖。
+  const nodeLine = SCENE_NODES.map((node) => `${node.id}(${zh ? node.zh : node.en}:${node.props.join('/')})`).join(sp);
+  const changed = (room.sceneNodes ?? []).filter((edit) => Object.keys(edit).length > 1).map((edit) => {
+    const def = SCENE_NODES.find((node) => node.id === edit.id);
+    const name = def ? (zh ? def.zh : def.en) : edit.id;
+    const parts = Object.entries(edit)
+      .filter(([key]) => key !== 'id')
+      .map(([key, value]) => `${key}=${value}`);
+    return `${edit.id}(${name})=${parts.join(',')}`;
   }).join(sp);
   return [
     zh ? '## 当前屋内读数（以此为准，不要沿用旧设定）' : '## Live room readings (authoritative — do not reuse old settings)',
@@ -390,8 +373,8 @@ function roomContextBlock(room: RoomContext, locale: Locale): string {
     `- ${zh ? '顶灯档位' : 'Lamp level'}${c}${Number(room.lightLevel ?? 0)}${lp}${zh ? '现在最多只能到' : 'max now'} ${Number(room.lightMax ?? 2)}${rp}${sp}${zh ? '陪护机' : 'caretaker'}${c}${room.robotOn ? (zh ? '在线' : 'online') : (zh ? '离线' : 'offline')}`,
     `- ${zh ? '船来访' : 'Boat visits'} ${Number(room.boatVisits ?? 0)}${zh ? ' 次' : ''}${sp}${zh ? '扫码充电' : 'scan charges'} ${Number(room.shared ?? 0)}${zh ? ' 次' : ''}${sp}${zh ? '额外补给' : 'extra supply'}${c}${room.pendingChoice ? (zh ? '待决定' : 'pending') : (zh ? '已处理' : 'handled')}`,
     `- ${zh ? '改造物件' : 'Generated objects'}${c}${Number(room.sceneObjectCount ?? room.sceneObjects?.length ?? 0)}/${MAX_SCENE_OBJECTS}${sp}${zh ? '耗电' : 'draw'}${c}${Number(room.sceneDraw ?? 0).toFixed(2)}${zh ? ' %/小时' : ' %/hour'}${sp}${zh ? '氛围' : 'mood'}${c}${room.sceneMood ?? 'default'}`,
-    `- ${zh ? '固定结构表面' : 'Fixed surfaces'}${c}${fixedLine}`,
-    `- ${zh ? '原有灯具' : 'Built-in lamps'}${c}${lampLine}`,
+    `- ${zh ? '可寻址节点（用 room.set 改；括号里是可用属性）' : 'Addressable nodes (change with room.set; parentheses list allowed props)'}${c}${nodeLine}`,
+    `- ${zh ? '已改动的节点（接着改时按这些现值）' : 'Nodes already changed (current values when editing further)'}${c}${changed || (zh ? '全部原样' : 'all as built')}`,
     `- ${zh ? '改造版本' : 'Room version'}${c}${room.sceneVersion ?? (zh ? '空白屋子' : 'bare room')}${sp}${zh ? '存档共' : 'of'} ${Number(room.sceneVersionCount ?? 0)} ${zh ? '版' : 'versions'}${sp}${room.sceneReverted ? (zh ? '当前停在玩家退回的旧版' : 'currently on an older version, stepped back by the visitor') : (zh ? '当前是最新版' : 'currently on the newest version')}`,
     ...(room.sceneMap ? [
       zh ? '## 房间地图（说位置和放东西都按这个来）' : '## Room map (use this for placement and descriptions)',

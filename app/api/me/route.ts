@@ -6,9 +6,8 @@ import { MESSAGE_TOKEN_BUDGET, RECENT_TOKEN_BUDGET, SUMMARY_TOKEN_BUDGET, estima
 import { MAX_PROGRAM_CODE_CHARS, normalizeProgramFile } from '@/lib/program-files';
 import { findToolkitEntry } from '@/lib/toolkit-catalog';
 import {
-  FIXED_STYLE_TARGETS, LAMP_BEAMS, LAMP_MATERIALS, LAMP_SHAPES, LAMP_TARGETS,
   MAX_SCENE_ANIMATIONS, MAX_SCENE_CODE_CHARS, MAX_SCENE_OBJECTS, SCENE_MOODS,
-  type SceneFixedEdit, type SceneLampEdit, type SceneMood,
+  normalizeNodeEdit, type SceneMood, type SceneNodeEdit,
 } from '@/components/room/scene-descriptors';
 import { sceneBlockedReason } from '@/lib/scene-precheck';
 import { storeDel, storeGet, storeIncr, storeSet, storeSetOnce } from '@/lib/shared-store';
@@ -276,51 +275,12 @@ function sanitizeRoomContext(input: unknown): RoomContext | undefined {
     : undefined;
   const sceneObjectIds = readIds(data.sceneObjectIds, MAX_SCENE_OBJECTS + 20);
   const sceneAnimIds = readIds(data.sceneAnimIds, MAX_SCENE_ANIMATIONS + 20);
-  const sceneFixed: SceneFixedEdit[] = [];
-  const fixedSeen = new Set<string>();
-  if (Array.isArray(data.sceneFixed)) {
-    for (const entry of data.sceneFixed) {
-      if (!entry || typeof entry !== 'object') continue;
-      const item = entry as Record<string, unknown>;
-      const id = typeof item.id === 'string' ? FIXED_STYLE_TARGETS.find((target) => target === item.id) : undefined;
-      if (!id || fixedSeen.has(id)) continue;
-      const edit: SceneFixedEdit = { id };
-      if (typeof item.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(item.color)) edit.color = item.color;
-      if (item.opacity !== undefined) {
-        const value = Number(item.opacity);
-        if (Number.isFinite(value)) edit.opacity = clamp(value, 0.1, 1);
-      }
-      if (item.open !== undefined) {
-        const value = Number(item.open);
-        if (Number.isFinite(value)) edit.open = clamp(value, 0, 1);
-      }
-      if (edit.color === undefined && edit.opacity === undefined && edit.open === undefined) continue;
-      sceneFixed.push(edit);
-      fixedSeen.add(id);
-    }
-  }
-  const sceneLamps: SceneLampEdit[] = [];
-  const lampSeen = new Set<string>();
-  if (Array.isArray(data.sceneLamps)) {
-    for (const entry of data.sceneLamps) {
-      if (!entry || typeof entry !== 'object') continue;
-      const item = entry as Record<string, unknown>;
-      const id = typeof item.id === 'string' ? LAMP_TARGETS.find((target) => target === item.id) : undefined;
-      if (!id || lampSeen.has(id)) continue;
-      const edit: SceneLampEdit = { id };
-      if (typeof item.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(item.color)) edit.color = item.color;
-      if (item.intensity !== undefined) {
-        const value = Number(item.intensity);
-        if (Number.isFinite(value)) edit.intensity = clamp(value, 0, 2);
-      }
-      if (id === 'ceiling') {
-        if (typeof item.beam === 'string' && (LAMP_BEAMS as readonly string[]).includes(item.beam.toLowerCase())) edit.beam = item.beam.toLowerCase() as SceneLampEdit['beam'];
-        if (typeof item.shape === 'string' && (LAMP_SHAPES as readonly string[]).includes(item.shape.toLowerCase())) edit.shape = item.shape.toLowerCase() as SceneLampEdit['shape'];
-        if (typeof item.material === 'string' && (LAMP_MATERIALS as readonly string[]).includes(item.material.toLowerCase())) edit.material = item.material.toLowerCase() as SceneLampEdit['material'];
-      }
-      if (edit.color === undefined && edit.intensity === undefined && edit.beam === undefined && edit.shape === undefined && edit.material === undefined) continue;
-      sceneLamps.push(edit);
-      lampSeen.add(id);
+  const sceneNodes: SceneNodeEdit[] = [];
+  const nodeSeen = new Set<string>();
+  if (Array.isArray(data.sceneNodes)) {
+    for (const entry of data.sceneNodes) {
+      const edit = normalizeNodeEdit(entry);
+      if (edit && !nodeSeen.has(edit.id)) { sceneNodes.push(edit); nodeSeen.add(edit.id); }
     }
   }
   const sceneObjects = Array.isArray(data.sceneObjects)
@@ -352,8 +312,7 @@ function sanitizeRoomContext(input: unknown): RoomContext | undefined {
     shared: clamp(Math.floor(num('shared', 0)), 0, 9999),
     followChargesLeft: clamp(Math.floor(num('followChargesLeft', 0)), 0, 5),
     sceneDraw: clamp(num('sceneDraw', 0), 0, 4),
-    sceneFixed,
-    sceneLamps,
+    sceneNodes,
     sceneMood,
     sceneVersion,
     sceneVersionCount,

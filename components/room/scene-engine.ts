@@ -1,30 +1,33 @@
 /**
  * 场景补丁执行引擎：Worker 与服务端预检共用同一套逻辑。
  *
- * 只处理数据（物件描述符 / 动画 / 氛围），不碰 THREE/DOM。
+ * 只处理数据（物件描述符 / 动画 / 节点编辑 / 氛围），不碰 THREE/DOM。
  * 浏览器里由 Worker 跑；服务端在同一条 SSE 流里预跑一遍，用来判断
  * P-9 的代码到底成没成功——成功才让它说「改好了」，失败则打回重试。
+ *
+ * 房间里所有能改的东西（墙窗门、灯、机器人、家具、新物件）都走同一套
+ * room.set / room.list / room.reset；不再为每一类开专用 API。
  */
 import {
-  FIXED_STYLE_TARGETS, LAMP_BEAMS, LAMP_MATERIALS, LAMP_SHAPES, LAMP_TARGETS,
-  OBJECT_KINDS, SCENE_MATERIALS, SCENE_MOODS, SCENE_PARTICLE_KINDS, SCENE_POSTER_STYLES,
-  type FixedStyleTarget, type LampTarget, type SceneAnimDesc, type SceneFixedEdit, type SceneLampEdit,
-  type SceneMaterial, type SceneMood, type SceneObjectDesc, type SceneObjectKind, type ScenePosterStyle, type Vec3,
+  SCENE_MATERIALS, SCENE_MOODS, SCENE_NODES, SCENE_PARTICLE_KINDS, SCENE_POSTER_STYLES,
+  OBJECT_KINDS,
+  normalizeNodeEdit,
+  type SceneAnimDesc, type SceneMaterial, type SceneMood, type SceneNodeEdit,
+  type SceneObjectDesc, type SceneObjectKind, type ScenePosterStyle, type Vec3,
 } from './scene-descriptors';
 
 export type SceneBase = {
   objects: SceneObjectDesc[];
   animations?: SceneAnimDesc[];
-  edits?: SceneFixedEdit[];
-  lamps?: SceneLampEdit[];
+  /** 统一的节点编辑表；旧存档由调用方迁移成 nodes 再传入 */
+  nodes?: SceneNodeEdit[];
   mood?: SceneMood;
 } | null;
 
 export type SceneExecResult = {
   objects: SceneObjectDesc[];
   animations: SceneAnimDesc[];
-  edits: SceneFixedEdit[];
-  lamps: SceneLampEdit[];
+  nodes: SceneNodeEdit[];
   mood: SceneMood;
   ops: number;
 };
@@ -135,8 +138,7 @@ const SHAPE_KINDS = [
 export function executeScenePatch(code: string, base: SceneBase): SceneExecResult {
   const objects: SceneObjectDesc[] = [];
   const animations: SceneAnimDesc[] = [];
-  const edits: SceneFixedEdit[] = (base?.edits ?? []).map((item) => ({ ...item }));
-  const lamps: SceneLampEdit[] = (base?.lamps ?? []).map((item) => ({ ...item }));
+  const nodes: SceneNodeEdit[] = (base?.nodes ?? []).map((item) => ({ ...item }));
   let seq = 0;
   let ops = 0;
   let mood: SceneMood = base?.mood ?? 'default';
@@ -204,92 +206,37 @@ export function executeScenePatch(code: string, base: SceneBase): SceneExecResul
     return mood;
   };
 
-  const resolveFixedTarget = (value: unknown): FixedStyleTarget => {
-    const key = typeof value === 'string' ? value.toLowerCase() : '';
-    const target = FIXED_STYLE_TARGETS.find((item) => item === key);
-    if (!target) throw new Error(`不支持的固定结构：${String(value)}。可用：${FIXED_STYLE_TARGETS.join('/')}`);
-    return target;
-  };
-  const styleFixed = (target: unknown, props: unknown): string => {
-    const id = resolveFixedTarget(target);
+  /** 统一设置：id 指向总表里任意节点，props 只接受该节点白名单内的属性。 */
+  const setNode = (target: unknown, props: unknown): string => {
+    const id = typeof target === 'string' ? target.toLowerCase() : '';
+    const def = SCENE_NODES.find((node) => node.id === id);
+    if (!def) throw new Error(`不支持的节点：${String(target)}。用 room.list() 看可改的 id。`);
     const raw = props && typeof props === 'object' ? props as Record<string, unknown> : {};
-    const index = edits.findIndex((item) => item.id === id);
-    const next: SceneFixedEdit = index >= 0 ? { ...edits[index] } : { id };
-    if (raw.color !== undefined) {
-      if (typeof raw.color !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(raw.color)) {
-        throw new Error('固定结构的颜色要用 #rrggbb。');
-      }
-      next.color = raw.color;
-    }
-    if (raw.opacity !== undefined) {
-      if (id !== 'window') throw new Error('只有 window 能改玻璃透明度。');
-      const value = Number(raw.opacity);
-      if (!Number.isFinite(value)) throw new Error('window 的透明度要是 0.1 ~ 1 的数字。');
-      next.opacity = Math.min(1, Math.max(0.1, value));
-    }
-    if (raw.open !== undefined) {
-      if (id !== 'window') throw new Error('只有 window 能开关。');
-      const value = Number(raw.open);
-      if (!Number.isFinite(value)) throw new Error('window 的开合度要是 0 ~ 1 的数字。');
-      next.open = Math.min(1, Math.max(0, value));
-    }
-    if (index >= 0) edits[index] = next;
-    else edits.push(next);
+    const merged = { ...raw, id };
+    const edit = normalizeNodeEdit(merged);
+    if (!edit) throw new Error(`节点 ${id} 没收到合法属性。可用：${def.props.join('/')}；颜色用 #rrggbb。`);
+    const index = nodes.findIndex((item) => item.id === id);
+    const next: SceneNodeEdit = index >= 0 ? { ...nodes[index], ...edit } : edit;
+    if (index >= 0) nodes[index] = next;
+    else nodes.push(next);
     ops += 1;
     return id;
   };
-  const resetFixed = (target: unknown): string => {
-    const id = resolveFixedTarget(target);
-    const index = edits.findIndex((item) => item.id === id);
+  const resetNode = (target: unknown): string => {
+    const id = typeof target === 'string' ? target.toLowerCase() : '';
+    const def = SCENE_NODES.find((node) => node.id === id);
+    if (!def) throw new Error(`不支持的节点：${String(target)}。`);
+    const index = nodes.findIndex((item) => item.id === id);
     if (index < 0) return id;
-    edits.splice(index, 1);
+    nodes.splice(index, 1);
     ops += 1;
     return id;
   };
-
-  const resolveLampTarget = (value: unknown): LampTarget => {
-    const key = typeof value === 'string' ? value.toLowerCase() : '';
-    const target = LAMP_TARGETS.find((item) => item === key);
-    if (!target) throw new Error(`不支持的灯具：${String(value)}。可用：${LAMP_TARGETS.join('/')}`);
-    return target;
-  };
-  const setLamp = (target: unknown, props: unknown): string => {
-    const id = resolveLampTarget(target);
-    const raw = props && typeof props === 'object' ? props as Record<string, unknown> : {};
-    const index = lamps.findIndex((item) => item.id === id);
-    const next: SceneLampEdit = index >= 0 ? { ...lamps[index] } : { id };
-    if (raw.color !== undefined) {
-      if (typeof raw.color !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(raw.color)) {
-        throw new Error('灯的颜色要用 #rrggbb。');
-      }
-      next.color = raw.color;
-    }
-    if (raw.intensity !== undefined) {
-      const value = Number(raw.intensity);
-      if (!Number.isFinite(value)) throw new Error('灯的亮度倍率要是 0 ~ 2 的数字。');
-      next.intensity = Math.min(2, Math.max(0, value));
-    }
-    if (id === 'ceiling') {
-      const beam = enumOpt(raw.beam, LAMP_BEAMS);
-      if (beam) next.beam = beam;
-      const shape = enumOpt(raw.shape, LAMP_SHAPES);
-      if (shape) next.shape = shape;
-      const material = enumOpt(raw.material, LAMP_MATERIALS);
-      if (material) next.material = material;
-    }
-    if (index >= 0) lamps[index] = next;
-    else lamps.push(next);
-    ops += 1;
-    return id;
-  };
-  const resetLamp = (target: unknown): string => {
-    const id = resolveLampTarget(target);
-    const index = lamps.findIndex((item) => item.id === id);
-    if (index < 0) return id;
-    lamps.splice(index, 1);
-    ops += 1;
-    return id;
-  };
+  /** 只读当前可寻址节点及其编辑状态，给模型/调试用。 */
+  const listNodes = () => SCENE_NODES.map((node) => {
+    const edit = nodes.find((item) => item.id === node.id);
+    return { id: node.id, kind: node.kind, props: [...node.props], ...(edit ? { ...edit } : {}) };
+  });
 
   const shapeApi = {} as Record<typeof SHAPE_KINDS[number], (opts: unknown, extra?: unknown) => SceneObjectDesc>;
   for (const kind of SHAPE_KINDS) shapeApi[kind] = factory(kind);
@@ -299,10 +246,9 @@ export function executeScenePatch(code: string, base: SceneBase): SceneExecResul
     ...shapeApi,
     keyframes: (target: SceneObjectDesc | string, frames: SceneAnimDesc['frames']) => animate(target, { type: 'keyframes', frames }),
     mood: setMood,
-    style: styleFixed,
-    resetStyle: resetFixed,
-    lamp: setLamp,
-    resetLamp,
+    set: setNode,
+    reset: resetNode,
+    list: listNodes,
     add,
     remove,
     animate,
@@ -316,5 +262,5 @@ export function executeScenePatch(code: string, base: SceneBase): SceneExecResul
   );
   run(room, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined);
 
-  return { objects: [...objects], animations: [...animations], edits: [...edits], lamps: [...lamps], mood, ops };
+  return { objects: [...objects], animations: [...animations], nodes: [...nodes], mood, ops };
 }

@@ -86,46 +86,9 @@ export const SCENE_MOODS = ['default', 'ktv', 'night', 'warm', 'cold'] as const;
 export type SceneMood = typeof SCENE_MOODS[number];
 
 /**
- * 房间自带结构的表面编辑。只允许改颜色 / 玻璃透明度 / 窗开合，
- * 不开放移动、删除、换几何——那会破坏固定热区、故事线索和房间边界。
- */
-export const FIXED_STYLE_TARGETS = [
-  'wall-back', 'wall-left', 'wall-right', 'wall-front',
-  'ceiling', 'floor', 'window', 'door',
-] as const;
-export type FixedStyleTarget = typeof FIXED_STYLE_TARGETS[number];
-/**
- * 固定结构的「玩家视角方位」。P-9 看不见画面，id 里的 back/front 是坐标命名，
- * 和玩家眼里的「面前/身后」正好相反：wall-back 是玩家正对着的墙，wall-front 才是身后那面。
- * 读数里带上这个标签，避免它把「身后的墙」错配到右墙 (x=2.6)。
- */
-export const FIXED_STYLE_LABELS: Record<FixedStyleTarget, { zh: string; en: string }> = {
-  'wall-back': { zh: '你正对着、带窗和书桌的那面墙', en: 'the wall you face, with the window and desk' },
-  'wall-front': { zh: '你身后那面墙', en: 'the wall behind you' },
-  'wall-left': { zh: '你左手边的墙（屏幕左）', en: 'the wall on your left (screen left)' },
-  'wall-right': { zh: '你右手边的墙（屏幕右，x=2.6）', en: 'the wall on your right (screen right, x=2.6)' },
-  'ceiling': { zh: '头顶天花板', en: 'ceiling overhead' },
-  'floor': { zh: '脚下的地板', en: 'floor underfoot' },
-  'window': { zh: '你正对着的窗', en: 'the window in front of you' },
-  'door': { zh: '你正对着、封死的门', en: 'the sealed door in front of you' },
-};
-export type SceneFixedEdit = {
-  id: FixedStyleTarget;
-  /** #rrggbb，作为表面色调叠在原有贴图上 */
-  color?: string;
-  /** 只有 window 的玻璃有效，0.1 ~ 1 */
-  opacity?: number;
-  /** 只有 window 有效，0 = 关，1 = 全开 */
-  open?: number;
-};
-
-/**
- * 房间里原有的灯（不是新加的灯）：改这些灯本身，而不是再 room.add 一盏。
- * color/intensity 对所有灯有效；beam/shape/material 只有主灯 ceiling 有灯罩和灯泡几何可改。
+ * 原有灯具的可选属性。统一节点表用它们校验 beam/shape/material；
  * 强度是倍率，仍乘在电量档位上——断电时灯照旧灭，改灯不能绕过供电。
  */
-export const LAMP_TARGETS = ['ceiling', 'monitor', 'window', 'sky'] as const;
-export type LampTarget = typeof LAMP_TARGETS[number];
 export const LAMP_BEAMS = ['point', 'spot', 'glow'] as const;
 export type LampBeam = typeof LAMP_BEAMS[number];
 export const LAMP_SHAPES = ['cone', 'globe', 'ring', 'bare'] as const;
@@ -133,24 +96,89 @@ export type LampShape = typeof LAMP_SHAPES[number];
 export const LAMP_MATERIALS = ['filament', 'frosted', 'neon'] as const;
 export type LampMaterial = typeof LAMP_MATERIALS[number];
 
-export const LAMP_LABELS: Record<LampTarget, { zh: string; en: string }> = {
-  ceiling: { zh: '头顶那盏主灯', en: 'the main ceiling lamp' },
-  monitor: { zh: '显示器的冷光', en: 'the monitor glow' },
-  window: { zh: '窗缝漏进来的海光', en: 'the light through the window' },
-  sky: { zh: '天窗的光', en: 'the skylight' },
+/* ------------------------------------------------------------------ *
+ * 统一寻址：场景里每样能改的东西都是一张表里的一员，P-9 只需 room.set。
+ * ------------------------------------------------------------------ */
+
+/** 统一节点可改的属性；每类节点只允许其中一个子集，见 SCENE_NODES.props */
+export type SceneProp =
+  | 'color' | 'opacity' | 'open' | 'scale' | 'visible'
+  | 'intensity' | 'beam' | 'shape' | 'material';
+
+export type SceneNodeKind = 'structure' | 'lamp' | 'robot' | 'furniture';
+
+export type SceneNodeDef = {
+  /** 唯一稳定 id；结构沿用旧名，灯加 lamp- 前缀避开与 ceiling/window 重名 */
+  id: string;
+  kind: SceneNodeKind;
+  props: readonly SceneProp[];
+  zh: string;
+  en: string;
 };
 
-export type SceneLampEdit = {
-  id: LampTarget;
-  /** #rrggbb 灯光颜色 */
+/**
+ * 场景可寻址节点总表：墙窗门、原有灯、机器人部件、家具都在这里。
+ * 这张表同时喂给执行引擎（校验）、渲染层（找目标）和 P-9 提示词（列清单），
+ * 不再每加一类东西就单开一个 room.xxx API。
+ */
+export const SCENE_NODES: readonly SceneNodeDef[] = [
+  // 固定结构：只能改表面，不能移动/删除
+  { id: 'wall-back', kind: 'structure', props: ['color'], zh: '你正对着的墙（有窗和书桌）', en: 'the wall you face (window and desk)' },
+  { id: 'wall-left', kind: 'structure', props: ['color'], zh: '你左手边的墙', en: 'the wall on your left' },
+  { id: 'wall-right', kind: 'structure', props: ['color'], zh: '你右手边的墙', en: 'the wall on your right' },
+  { id: 'wall-front', kind: 'structure', props: ['color'], zh: '你身后的墙', en: 'the wall behind you' },
+  { id: 'ceiling', kind: 'structure', props: ['color'], zh: '天花板', en: 'ceiling' },
+  { id: 'floor', kind: 'structure', props: ['color'], zh: '地板', en: 'floor' },
+  { id: 'door', kind: 'structure', props: ['color'], zh: '封死的门', en: 'the sealed door' },
+  { id: 'window', kind: 'structure', props: ['color', 'opacity', 'open'], zh: '窗（含玻璃与窗框）', en: 'the window (glass and frame)' },
+  // 原有灯具：亮度仍受电量档位与断电约束
+  { id: 'lamp-ceiling', kind: 'lamp', props: ['color', 'intensity', 'beam', 'shape', 'material'], zh: '头顶主灯', en: 'main ceiling lamp' },
+  { id: 'lamp-monitor', kind: 'lamp', props: ['color', 'intensity'], zh: '显示器冷光', en: 'monitor glow' },
+  { id: 'lamp-window', kind: 'lamp', props: ['color', 'intensity'], zh: '窗缝的海光', en: 'light through the window' },
+  { id: 'lamp-sky', kind: 'lamp', props: ['color', 'intensity'], zh: '天窗的光', en: 'skylight' },
+  // 机器人部件：核心色走供电机制，断电照样暗
+  { id: 'robot-core', kind: 'robot', props: ['color'], zh: '胸口核心', en: 'chest core' },
+  { id: 'robot-visor', kind: 'robot', props: ['color'], zh: '面罩', en: 'visor' },
+  { id: 'robot-body', kind: 'robot', props: ['color', 'scale', 'visible'], zh: '机身', en: 'body' },
+  { id: 'robot-head', kind: 'robot', props: ['color', 'scale', 'visible'], zh: '头', en: 'head' },
+  { id: 'robot-antenna', kind: 'robot', props: ['color', 'scale', 'visible'], zh: '天线', en: 'antenna' },
+  // 家具：颜色 / 缩放 / 显隐
+  { id: 'desk', kind: 'furniture', props: ['color', 'scale', 'visible'], zh: '书桌', en: 'desk' },
+  { id: 'bed', kind: 'furniture', props: ['color', 'scale', 'visible'], zh: '床', en: 'bed' },
+  { id: 'computer', kind: 'furniture', props: ['color', 'scale', 'visible'], zh: '旧电脑', en: 'old computer' },
+  { id: 'box', kind: 'furniture', props: ['color', 'scale', 'visible'], zh: '铁皮箱', en: 'tin box' },
+  { id: 'tv', kind: 'furniture', props: ['color', 'scale', 'visible'], zh: '电视', en: 'TV' },
+  { id: 'radio', kind: 'furniture', props: ['color', 'scale', 'visible'], zh: '收音机', en: 'radio' },
+  { id: 'shelf', kind: 'furniture', props: ['color', 'scale', 'visible'], zh: '架子', en: 'shelf' },
+  { id: 'stove', kind: 'furniture', props: ['color', 'scale', 'visible'], zh: '炉子', en: 'stove' },
+  { id: 'ladder', kind: 'furniture', props: ['color', 'scale', 'visible'], zh: '梯子', en: 'ladder' },
+  { id: 'toilet', kind: 'furniture', props: ['color', 'scale', 'visible'], zh: '马桶', en: 'toilet' },
+  { id: 'farm', kind: 'furniture', props: ['color', 'scale', 'visible'], zh: '种植箱', en: 'planter' },
+  { id: 'breaker', kind: 'furniture', props: ['color', 'scale', 'visible'], zh: '配电箱', en: 'breaker box' },
+  { id: 'notice', kind: 'furniture', props: ['color', 'scale', 'visible'], zh: '告示板', en: 'notice board' },
+  { id: 'poster', kind: 'furniture', props: ['color', 'scale', 'visible'], zh: '墙上的画', en: 'wall poster' },
+  { id: 'calendar', kind: 'furniture', props: ['color', 'scale', 'visible'], zh: '日历', en: 'calendar' },
+  { id: 'newspaper', kind: 'furniture', props: ['color', 'scale', 'visible'], zh: '报纸', en: 'newspaper' },
+  { id: 'diary', kind: 'furniture', props: ['color', 'scale', 'visible'], zh: '日记本', en: 'diary' },
+  { id: 'floodMark', kind: 'furniture', props: ['color', 'scale', 'visible'], zh: '水位刻痕', en: 'flood mark' },
+];
+export const SCENE_NODE_IDS: readonly string[] = SCENE_NODES.map((node) => node.id);
+const NODE_BY_ID = new Map(SCENE_NODES.map((node) => [node.id, node]));
+export function sceneNode(id: string): SceneNodeDef | undefined {
+  return NODE_BY_ID.get(id);
+}
+
+/** 对某个节点的一次编辑；合法属性由 SCENE_NODES 的 props 决定 */
+export type SceneNodeEdit = {
+  id: string;
   color?: string;
-  /** 0 ~ 2 的亮度倍率，乘在电量档位上 */
+  opacity?: number;
+  open?: number;
+  scale?: number;
+  visible?: boolean;
   intensity?: number;
-  /** 发光方式：全向 / 聚光 / 只留灯泡微光。只有 ceiling */
   beam?: LampBeam;
-  /** 灯罩形状。只有 ceiling */
   shape?: LampShape;
-  /** 灯泡发光质感。只有 ceiling */
   material?: LampMaterial;
 };
 
@@ -159,10 +187,8 @@ export type SceneRunResult = {
   note: string;
   objects: SceneObjectDesc[];
   animations: SceneAnimDesc[];
-  /** 固定结构的表面编辑；旧存档没有这个字段，读取时当空数组 */
-  edits: SceneFixedEdit[];
-  /** 原有灯具的编辑；旧存档没有这个字段，读取时当空数组 */
-  lamps: SceneLampEdit[];
+  /** 统一的节点编辑表；旧存档没有这个字段，读取时从 edits/lamps 迁移 */
+  nodes: SceneNodeEdit[];
   draw: number;
   mood: SceneMood;
   createdAt: string;
@@ -237,7 +263,7 @@ function keyframes(value: unknown): SceneKeyframe[] {
 /** 主线程校验：Worker 里出来的东西一律当作不可信输入。 */
 export function validateSceneResult(input: unknown, source: string, note = ''): SceneRunResult {
   if (!input || typeof input !== 'object') throw new Error('场景代码没有产出任何对象。');
-  const data = input as { objects?: unknown; animations?: unknown; edits?: unknown; lamps?: unknown; ops?: unknown; mood?: unknown };
+  const data = input as { objects?: unknown; animations?: unknown; nodes?: unknown; ops?: unknown; mood?: unknown };
   if (!Array.isArray(data.objects)) throw new Error('场景代码没有产出物件列表。');
   // ops 由 Worker 统计；允许把最后一个物件删掉，但空代码不能悄悄清空房间
   const ops = typeof data.ops === 'number' && Number.isFinite(data.ops)
@@ -343,56 +369,44 @@ export function validateSceneResult(input: unknown, source: string, note = ''): 
       }).slice(0, MAX_SCENE_ANIMATIONS)
     : [];
 
-  const edits: SceneFixedEdit[] = [];
-  const editSeen = new Set<FixedStyleTarget>();
-  if (Array.isArray(data.edits)) {
-    for (const raw of data.edits) {
-      if (!raw || typeof raw !== 'object') continue;
-      const item = raw as Partial<SceneFixedEdit>;
-      const target = typeof item.id === 'string'
-        ? FIXED_STYLE_TARGETS.find((value) => value === item.id)
-        : undefined;
-      if (!target || editSeen.has(target)) continue;
-      const edit: SceneFixedEdit = { id: target };
-      if (typeof item.color === 'string' && HEX_COLOR.test(item.color)) edit.color = item.color;
-      if (item.opacity !== undefined) edit.opacity = num(item.opacity, 1, 0.1, 1);
-      if (item.open !== undefined) edit.open = num(item.open, 0, 0, 1);
-      if (edit.color === undefined && edit.opacity === undefined && edit.open === undefined) continue;
-      edits.push(edit);
-      editSeen.add(target);
-    }
-  }
-
-  const lamps: SceneLampEdit[] = [];
-  const lampSeen = new Set<LampTarget>();
-  if (Array.isArray(data.lamps)) {
-    for (const raw of data.lamps) {
-      if (!raw || typeof raw !== 'object') continue;
-      const item = raw as Partial<SceneLampEdit>;
-      const target = typeof item.id === 'string'
-        ? LAMP_TARGETS.find((value) => value === item.id)
-        : undefined;
-      if (!target || lampSeen.has(target)) continue;
-      const lamp: SceneLampEdit = { id: target };
-      if (typeof item.color === 'string' && HEX_COLOR.test(item.color)) lamp.color = item.color;
-      if (item.intensity !== undefined) lamp.intensity = num(item.intensity, 1, 0, 2);
-      // 灯罩/发光方式/灯泡质感只有主灯有对应几何，写别的灯上会被忽略
-      if (target === 'ceiling') {
-        const beam = enumOpt(item.beam, LAMP_BEAMS);
-        if (beam) lamp.beam = beam;
-        const shape = enumOpt(item.shape, LAMP_SHAPES);
-        if (shape) lamp.shape = shape;
-        const material = enumOpt(item.material, LAMP_MATERIALS);
-        if (material) lamp.material = material;
-      }
-      if (lamp.color === undefined && lamp.intensity === undefined && lamp.beam === undefined && lamp.shape === undefined && lamp.material === undefined) continue;
-      lamps.push(lamp);
-      lampSeen.add(target);
+  const nodes: SceneNodeEdit[] = [];
+  const nodeSeen = new Set<string>();
+  if (Array.isArray(data.nodes)) {
+    for (const raw of data.nodes) {
+      const edit = normalizeNodeEdit(raw);
+      if (!edit || nodeSeen.has(edit.id)) continue;
+      nodes.push(edit);
+      nodeSeen.add(edit.id);
     }
   }
 
   const draw = Math.min(MAX_SCENE_DRAW, objects.reduce((sum, item) => sum + (item.draw ?? 0), 0));
-  return { source, note, objects, animations, edits, lamps, draw, mood, createdAt: new Date().toISOString() };
+  return { source, note, objects, animations, nodes, draw, mood, createdAt: new Date().toISOString() };
+}
+
+/**
+ * 校验单条节点编辑；Worker 输出与服务端的不可信输入都走这里。
+ * 不在总表里的 id、不属于该类节点的属性一律忽略，防止越权改到房间结构之外。
+ */
+export function normalizeNodeEdit(raw: unknown): SceneNodeEdit | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const item = raw as Record<string, unknown>;
+  const id = typeof item.id === 'string' ? item.id : '';
+  const def = sceneNode(id);
+  if (!def) return null;
+  const allow = (prop: SceneProp) => (def.props as readonly string[]).includes(prop);
+  const edit: SceneNodeEdit = { id };
+  if (allow('color') && typeof item.color === 'string' && HEX_COLOR.test(item.color)) edit.color = item.color;
+  if (allow('opacity') && item.opacity !== undefined) edit.opacity = num(item.opacity, 1, 0.1, 1);
+  if (allow('open') && item.open !== undefined) edit.open = num(item.open, 0, 0, 1);
+  if (allow('scale') && item.scale !== undefined) edit.scale = num(item.scale, 1, 0.3, 3);
+  if (allow('visible') && typeof item.visible === 'boolean') edit.visible = item.visible;
+  if (allow('intensity') && item.intensity !== undefined) edit.intensity = num(item.intensity, 1, 0, 2);
+  if (allow('beam')) { const beam = enumOpt(item.beam, LAMP_BEAMS); if (beam) edit.beam = beam; }
+  if (allow('shape')) { const shape = enumOpt(item.shape, LAMP_SHAPES); if (shape) edit.shape = shape; }
+  if (allow('material')) { const material = enumOpt(item.material, LAMP_MATERIALS); if (material) edit.material = material; }
+  const keys = Object.keys(edit);
+  return keys.length > 1 ? edit : null;
 }
 
 /** 生成代码进入 Worker 前的静态检查；拦不住所有越狱，但足以挡住低级错误。 */

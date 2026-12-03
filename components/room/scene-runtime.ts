@@ -5,13 +5,13 @@ import {
   validateSceneResult,
   type SceneRunResult,
 } from './scene-descriptors';
+import type { SceneBase } from './scene-engine';
 
 type WorkerResponse =
   | { id: number; ok: true; result: unknown }
   | { id: number; ok: false; error: string };
 
 /** 当前生效布局；P-9 的代码在这上面打补丁，旧物件不用重写 */
-type SceneBase = Pick<SceneRunResult, 'objects' | 'animations' | 'edits' | 'lamps' | 'mood'> | null;
 
 let worker: Worker | null = null;
 let pending: { id: number; resolve: (value: unknown) => void; reject: (error: Error) => void } | null = null;
