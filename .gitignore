@@ -7,3 +7,7 @@ tsconfig.tsbuildinfo
 .env*.local
 .workbuddy-ai
 .workbuddy
+# 本地文章草稿目录：只用于 SoloBridge 写作简报与 md2 转换，不进仓库
+docs/
+# 本地工具进程的记忆目录
+.workbuddypro/
