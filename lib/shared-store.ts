@@ -1,5 +1,5 @@
 /**
- * 跨实例共享存储：配置 UPSTASH_REDIS_REST_* 后走云端，否则进程内降级。
+ * 跨实例共享存储：配置 KV_REST_API_* 后走云端，否则进程内降级。
  * 只给服务端 API 路由用——客户端读房间状态仍走 localStorage。
  *
  * 这里直接用 Upstash 的 REST 接口（一次 HTTP 请求 = 一条 Redis 命令），
@@ -9,8 +9,8 @@
 type Entry = { value: string; expires: number };
 
 const memory = new Map<string, Entry>();
-const url = process.env.UPSTASH_REDIS_REST_URL ?? '';
-const token = process.env.UPSTASH_REDIS_REST_TOKEN ?? '';
+const url = process.env.KV_REST_API_URL ?? '';
+const token = process.env.KV_REST_API_TOKEN ?? '';
 
 export const sharedStoreConfigured = Boolean(url && token);
 
