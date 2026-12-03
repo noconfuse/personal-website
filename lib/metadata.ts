@@ -3,10 +3,22 @@ import type { Locale } from '@/config/site';
 import { getSiteConfig, siteConfig } from '@/config/site';
 import { localeAlternates } from '@/lib/i18n';
 
-export function buildMetadata(locale: Locale, path: string, overrides?: { title?: string; description?: string }): Metadata {
+export type MetadataLanguages = { zh: boolean; en: boolean };
+
+export function buildMetadata(
+  locale: Locale,
+  path: string,
+  overrides?: { title?: string; description?: string },
+  languageAvailability?: MetadataLanguages,
+): Metadata {
   const config = getSiteConfig(locale);
   const alt = localeAlternates(path);
   const canonical = locale === 'en' ? alt.en : alt.zh;
+  const languages: Record<string, string> = {};
+  // 只有对应语言真的存在时才输出 hreflang，避免指向 404
+  if (languageAvailability?.zh !== false) languages['zh-CN'] = alt.zh;
+  if (languageAvailability?.en !== false) languages['en'] = alt.en;
+  if (languageAvailability?.zh !== false) languages['x-default'] = alt.zh;
   const title = overrides?.title ?? (locale === 'en'
     ? 'LuMaRen · Sector 07, 3088 — Works and Notes of an Indie Developer'
     : '鹿码人 · 3088 第七区 — 独立开发者的作品与手稿');
@@ -20,7 +32,7 @@ export function buildMetadata(locale: Locale, path: string, overrides?: { title?
     description,
     alternates: {
       canonical,
-      languages: { 'zh-CN': alt.zh, 'en': alt.en, 'x-default': alt.zh },
+      languages,
     },
     openGraph: { type: 'website', locale: ogLocale, url: canonical, siteName: config.brand.label, title, description, images: [{ url: '/og-image.png', width: 1200, height: 630, alt: title }] },
     twitter: { card: 'summary_large_image', site: '@noconfuse', creator: '@noconfuse', title, description, images: ['/og-image.png'] },

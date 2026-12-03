@@ -24,10 +24,18 @@ export function generateMetadata({ params }: { params: Params }) {
   const locale = toLocale(params.lang);
   const post = getItem('post', params.slug, locale);
   if (!post) return buildMetadata(locale, `/posts/${params.slug}`);
-  return buildMetadata(locale, `/posts/${params.slug}`, {
-    title: String(post.title),
-    description: String(post.description ?? ''),
-  });
+  return buildMetadata(
+    locale,
+    `/posts/${params.slug}`,
+    {
+      title: String(post.title),
+      description: String(post.description ?? ''),
+    },
+    {
+      zh: Boolean(getItem('post', params.slug, 'zh')),
+      en: Boolean(getItem('post', params.slug, 'en')),
+    },
+  );
 }
 
 export default function PostPage({ params }: { params: Params }) {

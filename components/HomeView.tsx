@@ -57,5 +57,6 @@ export function homeMetadata(locale: Locale): Metadata {
   const description = locale === 'en'
     ? 'In 3088, the sea swallowed Sector 07. LuMaRen left behind a sealed room, a caretaker unit P-9, and a room full of archives. Step in and read his works, notes and diary — an indie developer in Shanghai, ten years across web, games and AI agents, maker of FateMesh, SpaceRoam and a private AI knowledge base.'
     : '3088 年，海水漫过第七区。鹿码人留下一间屋子、一台陪护机 P-9 和满屋档案。翻他的作品、手稿与日记——上海独立开发者，十年 Web / 游戏 / AI Agent，做过 FateMesh、SpaceRoam、私有化 AI 知识库。';
-  return { ...sharedMetadataFields, ...buildMetadata(locale, locale === 'en' ? '/en' : '/', { title, description }) };
+  // path 传 '/'：buildMetadata 会按 locale 自行拼 /en，避免拼出 /en/en
+  return { ...sharedMetadataFields, ...buildMetadata(locale, '/', { title, description }) };
 }

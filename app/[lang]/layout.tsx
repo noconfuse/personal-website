@@ -4,7 +4,6 @@ import { Analytics } from '@vercel/analytics/next';
 import type { Locale } from '@/config/site';
 import TranslationGuard from '@/components/TranslationGuard';
 import AiChatWidget from '@/components/AiChatWidget';
-import { localeAlternates } from '@/lib/i18n';
 import { buildLayoutMetadata } from '@/lib/locale-layout';
 import '../globals.css';
 
@@ -33,7 +32,6 @@ export async function generateMetadata({ params }: { params: { lang: Locale } })
  */
 export default function LangLayout({ children, params }: { children: React.ReactNode; params: { lang: Locale } }) {
   const locale: Locale = params.lang === 'en' ? 'en' : 'zh';
-  const alt = localeAlternates('/');
 
   return (
     <html lang={locale === 'en' ? 'en' : 'zh-CN'} suppressHydrationWarning>
@@ -41,9 +39,8 @@ export default function LangLayout({ children, params }: { children: React.React
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
         <link href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-        <link rel="alternate" hrefLang="zh-CN" href={alt.zh} />
-        <link rel="alternate" hrefLang="en" href={alt.en} />
-        <link rel="alternate" hrefLang="x-default" href={alt.zh} />
+        {/* hreflang 由各页面经 buildMetadata 输出，这里不再写死站点级三条，
+            否则会与页面级声明冲突（同一个 zh-CN 指向两个 URL）。 */}
       </head>
       <body className={`${sans.variable} ${mono.variable}`}>
         <TranslationGuard />

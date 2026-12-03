@@ -24,10 +24,18 @@ export function generateMetadata({ params }: { params: Params }) {
   const locale = toLocale(params.lang);
   const project = getItem('project', params.slug, locale);
   if (!project) return buildMetadata(locale, `/projects/${params.slug}`);
-  return buildMetadata(locale, `/projects/${params.slug}`, {
-    title: String(project.title),
-    description: String(project.description ?? ''),
-  });
+  return buildMetadata(
+    locale,
+    `/projects/${params.slug}`,
+    {
+      title: String(project.title),
+      description: String(project.description ?? ''),
+    },
+    {
+      zh: Boolean(getItem('project', params.slug, 'zh')),
+      en: Boolean(getItem('project', params.slug, 'en')),
+    },
+  );
 }
 
 export default function ProjectPage({ params }: { params: Params }) {
