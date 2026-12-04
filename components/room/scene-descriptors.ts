@@ -4,7 +4,9 @@ export type Vec3 = [number, number, number];
 
 export type SceneObjectKind =
   | 'text3d' | 'box' | 'sphere' | 'torus' | 'light' | 'spot'
-  | 'cylinder' | 'cone' | 'plane' | 'crystal' | 'poster' | 'particles';
+  | 'cylinder' | 'cone' | 'plane' | 'crystal' | 'poster' | 'particles'
+  /** 空组：复合物件的骨架，本身不渲染，作为零件的父节点 */
+  | 'group';
 
 export const SCENE_MATERIALS = ['neon', 'metal', 'glass', 'wood', 'paper', 'matte'] as const;
 export type SceneMaterial = typeof SCENE_MATERIALS[number];
@@ -69,6 +71,14 @@ export type SceneObjectDesc = {
   draw?: number;
   /** 挂到某个可寻址节点上：position/rotation 相对该节点，跟着本体移动/转向。留空则相对房间。 */
   attach?: string;
+  /** 落在哪个载体上（desk.top / floor / chest.inside…）；求解器用它避让同面的其它物件 */
+  parent?: string;
+  /** 复合物件：父物件 id，位置与旋转相对父级 */
+  group?: string;
+  /** 求解器实际采用的方位词，回传给模型对齐说辞 */
+  placedAt?: string;
+  /** 期望位置被占用、已自动挪开 */
+  moved?: boolean;
 };
 
 export type SceneAnimKind = 'float' | 'spin' | 'pulse' | 'flicker' | 'sweep' | 'keyframes';
@@ -107,7 +117,7 @@ export type SceneProp =
   | 'color' | 'opacity' | 'open' | 'scale' | 'visible'
   | 'intensity' | 'beam' | 'shape' | 'material';
 
-export type SceneNodeKind = 'structure' | 'lamp' | 'robot' | 'furniture';
+export type SceneNodeKind = 'structure' | 'lamp' | 'robot' | 'furniture' | 'part';
 
 export type SceneNodeDef = {
   /** 唯一稳定 id；结构沿用旧名，灯加 lamp- 前缀避开与 ceiling/window 重名 */
@@ -170,6 +180,81 @@ export function sceneNode(id: string): SceneNodeDef | undefined {
   return NODE_BY_ID.get(id);
 }
 
+/**
+ * 家具的部件：`房间节点.部位` 两层点号 id。
+ * room.set('desk',{color}) 换的是整张桌子，room.set('desk.top',{color}) 只换桌面。
+ *
+ * 这里只登记人能直接叫出名字的部位（桌腿、床垫、箱盖…），不做到每个 mesh
+ * 一萝卜一坑——那会变成一张没人维护得动的长表。id 和 scene-manifest 的载体
+ * id 同源：desk.top 既是「能把杯子放上去的面」，也是「能单独改色的桌面」。
+ */
+export type ScenePartDef = {
+  id: string;
+  /** 所属家具节点，复位时按它归属 */
+  body: string;
+  props: readonly SceneProp[];
+  zh: string;
+  en: string;
+};
+
+/** 部件统一允许改色与隐藏；缩放和位移留给整件家具，免得零件飞出去 */
+const PART_PROPS: readonly SceneProp[] = ['color', 'visible'];
+
+export const SCENE_PARTS: readonly ScenePartDef[] = [
+  { id: 'desk.top', body: 'desk', props: PART_PROPS, zh: '桌面', en: 'desktop' },
+  { id: 'desk.legs', body: 'desk', props: PART_PROPS, zh: '桌腿', en: 'desk legs' },
+  { id: 'desk.rail', body: 'desk', props: PART_PROPS, zh: '桌下横档', en: 'desk rail' },
+  { id: 'desk.books', body: 'desk', props: PART_PROPS, zh: '桌上的书堆', en: 'book stack' },
+  { id: 'desk.paper', body: 'desk', props: PART_PROPS, zh: '桌上的纸', en: 'paper stack' },
+  { id: 'desk.cup', body: 'desk', props: PART_PROPS, zh: '搪瓷杯', en: 'enamel cup' },
+  { id: 'desk.sprout', body: 'desk', props: PART_PROPS, zh: '桌角的苗', en: 'seedling' },
+  { id: 'desk.photo', body: 'desk', props: PART_PROPS, zh: '桌上的相框', en: 'photo frame' },
+  { id: 'bed.frame', body: 'bed', props: PART_PROPS, zh: '床架和床头板', en: 'bed frame' },
+  { id: 'bed.mattress', body: 'bed', props: PART_PROPS, zh: '床垫', en: 'mattress' },
+  { id: 'bed.pillow', body: 'bed', props: PART_PROPS, zh: '枕头', en: 'pillow' },
+  { id: 'bed.blanket', body: 'bed', props: PART_PROPS, zh: '羊毛毯', en: 'blanket' },
+  { id: 'computer.body', body: 'computer', props: PART_PROPS, zh: '显示器和机箱外壳', en: 'computer shell' },
+  { id: 'computer.screen', body: 'computer', props: PART_PROPS, zh: '屏幕画面', en: 'screen' },
+  { id: 'computer.keyboard', body: 'computer', props: PART_PROPS, zh: '键盘和鼠标', en: 'keyboard and mouse' },
+  { id: 'computer.fan', body: 'computer', props: PART_PROPS, zh: '散热风扇', en: 'fan' },
+  { id: 'box.body', body: 'box', props: PART_PROPS, zh: '铁皮箱体', en: 'tin box body' },
+  { id: 'box.lid', body: 'box', props: PART_PROPS, zh: '箱盖', en: 'box lid' },
+  { id: 'box.lock', body: 'box', props: PART_PROPS, zh: '锁扣和标签', en: 'lock and tag' },
+  { id: 'tv.crate', body: 'tv', props: PART_PROPS, zh: '木箱底座', en: 'crate' },
+  { id: 'tv.body', body: 'tv', props: PART_PROPS, zh: '电视外壳', en: 'TV shell' },
+  { id: 'tv.screen', body: 'tv', props: PART_PROPS, zh: '电视屏幕', en: 'TV screen' },
+  { id: 'tv.antenna', body: 'tv', props: PART_PROPS, zh: '天线', en: 'antenna' },
+  { id: 'radio.table', body: 'radio', props: PART_PROPS, zh: '小桌和下层隔板', en: 'side table' },
+  { id: 'radio.body', body: 'radio', props: PART_PROPS, zh: '收音机外壳', en: 'radio shell' },
+  { id: 'radio.face', body: 'radio', props: PART_PROPS, zh: '收音机面板', en: 'radio panel' },
+  { id: 'shelf.posts', body: 'shelf', props: PART_PROPS, zh: '架子立柱', en: 'shelf posts' },
+  { id: 'shelf.boards', body: 'shelf', props: PART_PROPS, zh: '三层隔板', en: 'shelf boards' },
+  { id: 'shelf.stuff', body: 'shelf', props: PART_PROPS, zh: '架上的杂物', en: 'shelf clutter' },
+  { id: 'stove.body', body: 'stove', props: PART_PROPS, zh: '炉身和炉门', en: 'stove body' },
+  { id: 'stove.top', body: 'stove', props: PART_PROPS, zh: '炉台', en: 'stove top' },
+  { id: 'stove.fire', body: 'stove', props: PART_PROPS, zh: '炉膛里的火', en: 'fire' },
+  { id: 'stove.pipe', body: 'stove', props: PART_PROPS, zh: '烟囱', en: 'stove pipe' },
+  { id: 'ladder.rails', body: 'ladder', props: PART_PROPS, zh: '梯子立杆', en: 'ladder rails' },
+  { id: 'ladder.rungs', body: 'ladder', props: PART_PROPS, zh: '横档', en: 'ladder rungs' },
+];
+
+const PART_BY_ID = new Map(SCENE_PARTS.map((part) => [part.id, part]));
+export function scenePart(id: string): ScenePartDef | undefined {
+  return PART_BY_ID.get(id);
+}
+/** 带点号的一律按部件处理：先分父子再应用，父节点改色不会盖掉子部件 */
+export function isScenePartId(id: string): boolean {
+  return PART_BY_ID.has(id);
+}
+
+/** 给提示词用的紧凑清单：模型看不到渲染，不给清单它不知道能拆到哪一层 */
+export function partIndexText(zh: boolean): string {
+  const list = SCENE_PARTS.map((part) => `${part.id}(${zh ? part.zh : part.en})`).join(' / ');
+  return zh
+    ? `改整件家具用家具 id，只改其中一块用部件 id：${list}。部件只能改 color 和 visible。`
+    : `Use the furniture id to change the whole piece, or a part id for one piece of it: ${list}. Parts accept color and visible only.`;
+}
+
 /** 对某个节点的一次编辑；合法属性由 SCENE_NODES 的 props 决定 */
 export type SceneNodeEdit = {
   id: string;
@@ -206,7 +291,7 @@ const ID_PATTERN = /^[a-zA-Z0-9_-]{1,48}$/;
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
 export const OBJECT_KINDS: readonly SceneObjectKind[] = [
   'text3d', 'box', 'sphere', 'torus', 'light', 'spot',
-  'cylinder', 'cone', 'plane', 'crystal', 'poster', 'particles',
+  'cylinder', 'cone', 'plane', 'crystal', 'poster', 'particles', 'group',
 ];
 const ANIM_KINDS: readonly SceneAnimKind[] = ['float', 'spin', 'pulse', 'flicker', 'sweep', 'keyframes'];
 
@@ -233,11 +318,23 @@ function enumOpt<T extends string>(value: unknown, values: readonly T[]): T | un
     : undefined;
 }
 
+/** 颜色统一成 #rrggbb；模型常写 #c33 这种三位缩写，这里展开 */
+export function normalizeHexColor(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const v = value.trim();
+  if (HEX_COLOR.test(v)) return v.toLowerCase();
+  if (/^#[0-9a-fA-F]{3}$/.test(v)) {
+    return `#${v[1]}${v[1]}${v[2]}${v[2]}${v[3]}${v[3]}`.toLowerCase();
+  }
+  return null;
+}
+
 function hex(value: unknown, fallback: string): string {
-  return typeof value === 'string' && HEX_COLOR.test(value) ? value : fallback;
+  return normalizeHexColor(value) ?? fallback;
 }
 
 function defaultDraw(kind: SceneObjectKind): number {
+  if (kind === 'group') return 0;
   if (kind === 'spot') return 0.6;
   if (kind === 'light') return 0.5;
   if (kind === 'particles') return 0.5;
@@ -307,6 +404,12 @@ export function validateSceneResult(input: unknown, source: string, note = ''): 
       desc.size = num(item.size, 0.5, 0.15, 1.2);
       desc.glow = num(item.glow, 1, 0.2, 3);
       if (!desc.text.trim()) throw new Error('霓虹文字不能为空。');
+    }
+    if (kind === 'group') {
+      // 组只是个骨架，尺寸用于占位与放置求解
+      desc.width = num(item.width ?? item.size, 0.3, 0.02, 3);
+      desc.height = num(item.height ?? item.size, 0.3, 0.02, 3);
+      desc.depth = num(item.depth ?? item.size, 0.3, 0.02, 3);
     }
     if (kind === 'box' || kind === 'plane') {
       desc.width = num(item.width, kind === 'plane' ? 1 : 0.4, 0.05, 3);
@@ -396,11 +499,15 @@ export function normalizeNodeEdit(raw: unknown): SceneNodeEdit | null {
   if (!raw || typeof raw !== 'object') return null;
   const item = raw as Record<string, unknown>;
   const id = typeof item.id === 'string' ? item.id : '';
-  const def = sceneNode(id);
+  // 节点与部件共用同一份校验：desk 是整件家具，desk.top 只是桌面
+  const def: { props: readonly SceneProp[] } | undefined = sceneNode(id) ?? scenePart(id);
   if (!def) return null;
   const allow = (prop: SceneProp) => (def.props as readonly string[]).includes(prop);
   const edit: SceneNodeEdit = { id };
-  if (allow('color') && typeof item.color === 'string' && HEX_COLOR.test(item.color)) edit.color = item.color;
+  if (allow('color')) {
+    const color = normalizeHexColor(item.color);
+    if (color) edit.color = color;
+  }
   if (allow('opacity') && item.opacity !== undefined) edit.opacity = num(item.opacity, 1, 0.1, 1);
   if (allow('open') && item.open !== undefined) edit.open = num(item.open, 0, 0, 1);
   if (allow('scale') && item.scale !== undefined) edit.scale = num(item.scale, 1, 0.3, 3);
@@ -418,5 +525,20 @@ export function assertSceneCode(code: string): void {
   if (typeof code !== 'string' || !code.trim()) throw new Error('没有代码可以执行。');
   if (code.length > MAX_SCENE_CODE_CHARS) throw new Error(`代码太长，最多 ${MAX_SCENE_CODE_CHARS} 字符。`);
   const banned = /\b(eval|Function|constructor|importScripts|fetch|XMLHttpRequest|WebSocket|localStorage|indexedDB|process|require|globalThis|self|window|document)\b/;
-  if (banned.test(code)) throw new Error('代码里用了沙箱禁止的 API。');
+  // 只看代码本身，先摘掉字符串和注释。
+  // 不摘的话 room.set('lamp-window',…) 里的 window 会被当成浏览器 API，
+  // 整段改造代码被拒——「装饰房间」十次有三次死在这儿，而模型根本不知道为什么。
+  const hit = banned.exec(stripLiterals(code));
+  if (hit) throw new Error(`代码里用了沙箱禁止的 API（${hit[0]}）。`);
+}
+
+/** 字符串字面量先于注释摘：这样 'http://x' 和 // don't 都不会互相带偏 */
+function stripLiterals(code: string): string {
+  return code
+    // 模板串只摘字面部分，${…} 里的表达式留着——删干净就等于开了后门
+    .replace(/`(?:\\[\s\S]|[^\\`])*`/g, (raw) => (raw.match(/\$\{[\s\S]*?\}/g) ?? []).join(' '))
+    .replace(/'(?:\\.|[^\\'])*'/g, "''")
+    .replace(/"(?:\\.|[^\\"])*"/g, '""')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/\/\/[^\n]*/g, ' ');
 }

@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { HotspotId } from './copy';
 import type { RoomCanvases } from './textures';
-import { SCENE_NODES } from './scene-descriptors';
+import { SCENE_NODES, isScenePartId, scenePart } from './scene-descriptors';
 import type {
   LampBeam, LampMaterial, LampShape, SceneMood, SceneNodeEdit, SceneRunResult,
 } from './scene-descriptors';
@@ -333,6 +333,45 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
     trackEditableObjects(id, [group]);
   }
 
+  /**
+   * 家具部件：desk.top / bed.mattress 这类点号 id 指向具体几个 mesh。
+   * 必须在 register/trackEditable 之后调用——那时子件的材质已经被克隆成
+   * 各自独立的副本，这里记下的才是真正会被渲染的那一份，改色也不会漏到别的家具上。
+   */
+  type PartEntry = {
+    objects: THREE.Object3D[];
+    mats: Array<{ mat: THREE.MeshStandardMaterial | THREE.MeshBasicMaterial; base: number }>;
+    visible: boolean[];
+  };
+  const partObjects = new Map<string, PartEntry>();
+  function trackPart(
+    id: string,
+    targets: THREE.Object3D[],
+    pick?: (mat: THREE.Material) => boolean,
+  ): void {
+    if (!scenePart(id) || targets.length === 0) return;
+    const mats: PartEntry['mats'] = [];
+    const seen = new Set<THREE.Material>();
+    for (const target of targets) {
+      target.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        const list = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const mat of list) {
+          if (seen.has(mat)) continue;
+          if (!(mat instanceof THREE.MeshStandardMaterial || mat instanceof THREE.MeshBasicMaterial)) continue;
+          if (pick && !pick(mat)) continue;
+          seen.add(mat);
+          mats.push({ mat, base: mat.color.getHex() });
+        }
+      });
+    }
+    partObjects.set(id, {
+      objects: targets,
+      mats,
+      visible: targets.map((obj) => obj.visible),
+    });
+  }
+
   function register(id: HotspotId, parent: THREE.Object3D, center: [number, number, number], size: [number, number, number]) {
     const hit = box(size[0], size[1], size[2], hitMaterial);
     hit.position.set(center[0], center[1], center[2]);
@@ -506,7 +545,9 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   const socket = cyl(0.034, 0.03, 0.09, MAT.darkMetal, 10);
   at(socket, 0.05, 2.19, 0.35);
   scene.add(socket);
-  const shadeCone = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.15, 20, 1, false), MAT.darkMetal);
+  // 灯罩只是遮光的深色金属壳，不该自己发亮：用不受光的暗材质，避免被正下方的点光源照成第二个光源
+  const shadeMat = new THREE.MeshBasicMaterial({ color: 0x463b2f, toneMapped: false });
+  const shadeCone = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.15, 20, 1, false), shadeMat);
   at(shadeCone, 0.05, 2.16, 0.35);
   scene.add(shadeCone);
   const bulbMat = new THREE.MeshBasicMaterial({ color: 0xffd9a0, toneMapped: false });
@@ -648,16 +689,23 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   shade(bed, true, true);
   scene.add(bed);
   trackEditable('bed', bed);
+  trackPart('bed.frame', [bedBase, bedSill, headboard]);
+  trackPart('bed.mattress', [mattress]);
+  trackPart('bed.pillow', [pillow]);
+  trackPart('bed.blanket', [blanket]);
 
   /* ---- 爬梯：踩着它就能顶开天窗 ---- */
 
   const ladder = new THREE.Group();
   at(ladder, 1.7, 0, -0.7);
+  const ladderRails: THREE.Object3D[] = [];
+  const ladderRungs: THREE.Object3D[] = [];
   // 两根立杆从地面一直顶到天窗框
   for (const dz of [-0.17, 0.17]) {
     const rail = rbox(0.05, 2.5, 0.05, 0.015, MAT.metal);
     at(rail, 0, 1.25, dz);
     ladder.add(rail);
+    ladderRails.push(rail);
   }
   // 一级一级的横档
   for (let i = 0; i < 7; i++) {
@@ -665,6 +713,7 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
     rung.rotation.x = Math.PI / 2;
     at(rung, 0, 0.34 + i * 0.33, 0);
     ladder.add(rung);
+    ladderRungs.push(rung);
   }
   // 落地脚板
   const ladderFoot = rbox(0.24, 0.03, 0.5, 0.015, MAT.darkMetal);
@@ -674,6 +723,8 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   scene.add(ladder);
   // 热区覆盖整架梯子；小目标优先的拾取规则会保证门边水痕仍能被点中
   register('ladder', ladder, [0, 1.25, 0], [0.62, 2.7, 0.62]);
+  trackPart('ladder.rails', ladderRails);
+  trackPart('ladder.rungs', ladderRungs);
 
   /* ---- 电脑桌（正对门的那面墙） ---- */
 
@@ -681,11 +732,13 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   const deskTop = box(1.75, 0.06, 0.72, MAT.wood);
   at(deskTop, 0, 0.74, -2.2);
   desk.add(deskTop);
+  const deskLegs: THREE.Object3D[] = [];
   for (const dx of [-0.82, 0.82]) {
     for (const dz of [-1.9, -2.5]) {
       const leg = box(0.06, 0.72, 0.06, MAT.darkMetal);
       at(leg, dx, 0.36, dz);
       desk.add(leg);
+      deskLegs.push(leg);
     }
   }
   const deskRail = box(1.6, 0.05, 0.05, MAT.metal);
@@ -693,11 +746,13 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   desk.add(deskRail);
 
   // 桌边堆的几本旧书和纸
+  const deskBooks: THREE.Object3D[] = [];
   for (let i = 0; i < 4; i++) {
     const book = box(0.05, 0.22, 0.16, i % 2 === 0 ? MAT.cloth : MAT.paper);
     at(book, 0.72, 0.88, -2.34 - i * 0.035);
     book.rotation.z = (i % 2 === 0 ? 1 : -1) * 0.05;
     desk.add(book);
+    deskBooks.push(book);
   }
   const paperStack = box(0.22, 0.05, 0.3, MAT.paper);
   at(paperStack, -0.62, 0.8, -2.3);
@@ -750,6 +805,15 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   shade(desk, true, true);
   scene.add(desk);
   trackEditable('desk', desk);
+  trackPart('desk.top', [deskTop]);
+  trackPart('desk.legs', deskLegs);
+  trackPart('desk.rail', [deskRail]);
+  trackPart('desk.books', deskBooks);
+  trackPart('desk.paper', [paperStack]);
+  trackPart('desk.cup', [cup, cupHandle]);
+  trackPart('desk.sprout', [pot, sprout]);
+  // 相框只改框：照片面上有真的图片贴图，别把人物一起染成纯色
+  trackPart('desk.photo', [photoFrame], (mat) => !(mat as THREE.MeshStandardMaterial).map);
 
   /* ---- 电脑主机 + 屏幕 ---- */
 
@@ -789,6 +853,10 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   scene.add(computer);
 
   register('computer', computer, [0, 1.07, -2.24], [0.8, 0.66, 0.6]);
+  trackPart('computer.body', [monitorBody]);
+  trackPart('computer.screen', [screen, screenGlow]);
+  trackPart('computer.keyboard', [keyboard, mouse]);
+  trackPart('computer.fan', [fan]);
 
   /* ---- 桌下：铁皮箱（四位密码的那只） ---- */
 
@@ -851,6 +919,9 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   scene.add(boxGroup);
 
   register('box', boxGroup, [0, 0.14, 0.02], [0.56, 0.34, 0.42]);
+  trackPart('box.body', [tinBody, tinStrapA, tinStrapB]);
+  trackPart('box.lid', [lidPivot]);
+  trackPart('box.lock', [lock, tagFace]);
 
   /* ---- 桌面左前：摊开的日记 ---- */
 
@@ -908,6 +979,10 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   scene.add(tv);
 
   register('tv', tv, [0, 0.9, 0.25], [0.9, 1.0, 0.9]);
+  trackPart('tv.crate', [crate, crateBand]);
+  trackPart('tv.body', [tvBody]);
+  trackPart('tv.screen', [tvGlass]);
+  trackPart('tv.antenna', [antennaL, antennaR]);
 
   /* ---- 左侧：小桌 + 收音机 ---- */
 
@@ -916,11 +991,13 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   const tableTop = box(0.6, 0.05, 0.44, MAT.wood);
   at(tableTop, 0, 0.52, 0);
   radio.add(tableTop);
+  const tableLegs: THREE.Object3D[] = [];
   for (const dx of [-0.24, 0.24]) {
     for (const dz of [-0.16, 0.16]) {
       const leg = rbox(0.045, 0.52, 0.045, 0.015, MAT.darkMetal);
       at(leg, dx, 0.26, dz);
       radio.add(leg);
+      tableLegs.push(leg);
     }
   }
   const lowerShelf = rbox(0.6, 0.04, 0.44, 0.015, MAT.metal);
@@ -947,6 +1024,10 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   scene.add(radio);
 
   register('radio', radio, [0, 0.68, 0.02], [0.7, 0.9, 0.7]);
+  trackPart('radio.table', [tableTop, lowerShelf, ...tableLegs]);
+  // 面板那张是画好的刻度贴图，跟着外壳一起染色会糊掉，单独拆出来
+  trackPart('radio.body', [radioBody], (mat) => !(mat as THREE.MeshStandardMaterial).map);
+  trackPart('radio.face', [radioBody], (mat) => Boolean((mat as THREE.MeshStandardMaterial).map));
 
   /* ---- 左墙：自给种植计划 + 雨水桶 ---- */
 
@@ -986,17 +1067,21 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   const rack = new THREE.Group();
   at(rack, -2.86, 0, 0.85);
   rack.rotation.y = Math.PI / 2;
+  const rackPosts: THREE.Object3D[] = [];
+  const rackBoards: THREE.Object3D[] = [];
   for (const dx of [-0.3, 0.3]) {
     for (const dz of [-0.17, 0.17]) {
       const post = box(0.04, 1.5, 0.04, MAT.darkMetal);
       at(post, dx, 0.75, dz);
       rack.add(post);
+      rackPosts.push(post);
     }
   }
   for (let i = 0; i < 3; i++) {
     const board = rbox(0.68, 0.03, 0.42, 0.012, MAT.metal);
     at(board, 0, 0.32 + i * 0.44, 0);
     rack.add(board);
+    rackBoards.push(board);
   }
   // 架上剩下的东西，一年比一年少
   const rackRandom = (() => {
@@ -1007,10 +1092,12 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
     };
   })();
   const canMat = new THREE.MeshStandardMaterial({ color: 0x6a6a5c, roughness: 0.6, metalness: 0.45 });
+  const rackJars: THREE.Object3D[] = [];
   for (let i = 0; i < 4; i++) {
     const jar = cyl(0.038, 0.038, 0.11, i % 2 === 0 ? canMat : MAT.paper, 12);
     at(jar, -0.2 + i * 0.14, 0.39, -0.05 + rackRandom() * 0.1);
     rack.add(jar);
+    rackJars.push(jar);
   }
   const cannedBox = box(0.2, 0.12, 0.14, MAT.paper);
   at(cannedBox, 0.16, 0.4, 0.06);
@@ -1027,6 +1114,9 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   scene.add(rack);
 
   register('shelf', rack, [0, 0.76, 0], [0.9, 1.6, 0.56]);
+  trackPart('shelf.posts', rackPosts);
+  trackPart('shelf.boards', rackBoards);
+  trackPart('shelf.stuff', [...rackJars, cannedBox, crankRadio, foldedCloth]);
 
   /* ---- 右前：还在烧的铁炉 ---- */
 
@@ -1069,6 +1159,10 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
 
   // 铁炉的拾取盒只贴住炉身，别伸到通往马桶的视线上；否则从机位看马桶会先命中炉子
   register('stove', stove, [0, 0.38, 0.08], [0.56, 0.78, 0.44]);
+  trackPart('stove.body', [stoveBody, stoveDoor]);
+  trackPart('stove.top', [stoveTop]);
+  trackPart('stove.fire', [fire]);
+  trackPart('stove.pipe', [stovePipe, stoveCollar]);
 
   // 炉边的柴
   const firewood = new THREE.Group();
@@ -1790,8 +1884,8 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
       keyLight.color.setHex(mood.key);
     }
 
-    // 灯泡质感：钨丝暖光会闪、磨砂偏白更柔、霓虹高饱和
-    const bulbGlow = Math.max(lamp * 0.6, 0.02) * ceil.intensity;
+    // 灯泡质感：灯泡是光源本身，亮度要压过被它照亮的灯罩；断电时只留一点余温
+    const bulbGlow = Math.min(1.2, Math.max(lamp * 0.85, 0.05)) * ceil.intensity;
     if (ceil.material === 'neon') {
       const c = ceil.color ?? NEON_FALLBACK;
       bulbMat.color.setRGB(c.r * bulbGlow, c.g * bulbGlow * 0.9, c.b * bulbGlow);
@@ -1811,8 +1905,8 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
     monitorLight.intensity = (screenLit ? 5.1 + Math.sin(elapsed * 1.7) * 0.45 : 0) * monitorState.intensity;
     if (monitorState.color) monitorLight.color.copy(monitorState.color);
     else monitorLight.color.setHex(0x9fdcff);
-    screen.material.color.setHex(screenLit ? 0xffffff : 0x000000);
-    screenGlow.visible = screenLit;
+    screen.material.color.setHex(screenLit ? 0xffffff : 0x000000).multiply(screenTint);
+    screenGlow.visible = screenLit && screenGlowAllowed;
     screenGlow.scale.setScalar(1 + Math.sin(elapsed * 1.7) * 0.012);
 
     // 配电箱：分享信号回来时亮一下，然后慢慢暗下去
@@ -1838,7 +1932,11 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
     // 炉火：不规则地跳；断电时它接管屋子，光稍强一点
     const burn = 0.66 + 0.2 * Math.sin(elapsed * 9.1) + 0.14 * Math.sin(elapsed * 23.3);
     fireLight.intensity = (2.2 + burn * 2.6) * (blackout && blackoutFlashAt < 0 ? 1.25 : 1);
-    fireMat.color.setRGB(0.7 + burn * 0.3, 0.28 + burn * 0.22, 0.06 + burn * 0.08);
+    fireMat.color.setRGB(
+      (0.7 + burn * 0.3) * fireTint.r,
+      (0.28 + burn * 0.22) * fireTint.g,
+      (0.06 + burn * 0.08) * fireTint.b,
+    );
     fire.scale.set(1, 0.84 + burn * 0.2, 1);
 
     // 机器人：胸口核心呼吸，主动说话时转得更快、面部更亮
@@ -2166,6 +2264,14 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   }
   const windowBaseOpacity = windowGlassMat.opacity;
   const LAMP_IDS = ['ceiling', 'monitor', 'window', 'sky'] as const;
+  /**
+   * 屏幕和炉火每帧自己算颜色，room.set 写进去的色会被下一帧冲掉。
+   * 改成乘法染色：每帧先算原本的亮度，再乘这部分人为染色，复位回白就还原。
+   */
+  const screenTint = new THREE.Color(0xffffff);
+  const fireTint = new THREE.Color(0xffffff);
+  /** 屏幕泛光每帧跟着开关走，部件被要求隐藏时不能再亮起来 */
+  let screenGlowAllowed = true;
 
   /**
    * 统一应用节点编辑表：一份 nodes 同时驱动结构、灯、机器人和家具。
@@ -2195,10 +2301,26 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
         obj.visible = part.baseVisible;
       }
     });
+    // 家具部件复位：材质可能在整件复位时已经回过一次，这里再各自回自己的基色
+    partObjects.forEach((entry) => {
+      for (const item of entry.mats) item.mat.color.setHex(item.base);
+      entry.objects.forEach((obj, index) => { obj.visible = entry.visible[index]; });
+    });
+    // 每帧自己算颜色的那两处：染色复位成白，等于没染
+    screenTint.setHex(0xffffff);
+    fireTint.setHex(0xffffff);
+    screenGlowAllowed = true;
     // 机器人核心：无编辑则用供电默认色，由 update 每帧接管
     coreOverride = null;
 
-    for (const edit of nodes) {
+    // 父节点先应用、部件后应用：先给整张桌子刷成绿的，再把桌面盖回木色，
+    // 顺序反了就会变成「改了桌面结果整张桌子又绿了」。
+    const ordered = [
+      ...nodes.filter((edit) => !isScenePartId(edit.id)),
+      ...nodes.filter((edit) => isScenePartId(edit.id)),
+    ];
+
+    for (const edit of ordered) {
       const id = edit.id;
       if (fixedParts[id]) {
         const part = fixedParts[id];
@@ -2237,7 +2359,23 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
         continue;
       }
       const part = editableParts.get(id);
-      if (!part) continue;
+      if (!part) {
+        // 家具部件：desk.top / bed.mattress 这类点号 id，只动它自己的那几个 mesh
+        const piece = partObjects.get(id);
+        if (piece) {
+          if (edit.color) {
+            for (const item of piece.mats) item.mat.color.set(edit.color);
+            // 屏幕画面和炉火由 update 每帧重写颜色，静态改色会被冲掉，改走染色乘子
+            if (id === 'computer.screen') screenTint.set(edit.color);
+            if (id === 'stove.fire') fireTint.set(edit.color);
+          }
+          if (edit.visible !== undefined) {
+            for (const obj of piece.objects) obj.visible = edit.visible;
+            if (id === 'computer.screen') screenGlowAllowed = edit.visible;
+          }
+        }
+        continue;
+      }
       if (edit.color) for (const entry of part.mats) entry.mat.color.set(edit.color);
       if (edit.visible !== undefined) for (const obj of part.objects) obj.visible = edit.visible;
       if (edit.scale !== undefined) {

@@ -16,6 +16,12 @@ type WorkerResponse =
 let worker: Worker | null = null;
 let pending: { id: number; resolve: (value: unknown) => void; reject: (error: Error) => void } | null = null;
 let counter = 0;
+/**
+ * 连续超时次数。4 秒在本地开发里太紧：worker 是从模块图现场编译出来的，
+ * 第一次点「装饰」常常就差那么一两秒。一次超时先留着 worker 再给机会，
+ * 连着两次才认为真的卡死并杀掉重建。
+ */
+let timeouts = 0;
 
 function getWorker(): Worker {
   if (worker) return worker;
@@ -43,18 +49,21 @@ export function runSceneCode(code: string, note = '', base: SceneBase = null): P
   const instance = getWorker();
   return new Promise<SceneRunResult>((resolve, reject) => {
     const timer = window.setTimeout(() => {
-      if (pending?.id === id) {
-        pending = null;
+      if (pending?.id === id) pending = null;
+      timeouts += 1;
+      if (timeouts >= 2) {
         instance.terminate();
         worker = null;
+        timeouts = 0;
       }
       reject(new Error('场景代码运行超时。'));
-    }, 4000);
+    }, 8000);
 
     pending = {
       id,
       resolve: (value) => {
         window.clearTimeout(timer);
+        timeouts = 0;
         try {
           resolve(validateSceneResult(value, code, note));
         } catch (error) {

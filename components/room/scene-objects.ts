@@ -264,6 +264,8 @@ function updateParticles(object: THREE.Object3D, elapsed: number): void {
 }
 
 function makeObject(desc: SceneObjectDesc): THREE.Object3D {
+  // 组是空骨架：不画东西，只当零件的父节点
+  if (desc.kind === 'group') return new THREE.Group();
   const color = new THREE.Color(desc.color || '#8fd8ff');
   if (desc.kind === 'text3d') {
     const group = new THREE.Group();
@@ -387,6 +389,18 @@ function lerpVec3(a: THREE.Vector3, b: THREE.Vector3, t: number): THREE.Vector3 
   );
 }
 
+/** 组链里有没有绕回自己；有的话不挂，否则 Three 渲染会无限递归 */
+function createsCycle(id: string, parentId: string, map: Map<string, SceneObjectDesc>): boolean {
+  let cursor: string | undefined = parentId;
+  let guard = 0;
+  while (cursor && guard < 8) {
+    if (cursor === id) return true;
+    cursor = map.get(cursor)?.group;
+    guard += 1;
+  }
+  return guard >= 8;
+}
+
 export function createSceneObjectLayer(): SceneObjectLayer {
   const group = new THREE.Group();
   group.name = 'room-generated-objects';
@@ -411,6 +425,8 @@ export function createSceneObjectLayer(): SceneObjectLayer {
 
   function apply(result: SceneRunResult, resolveAnchor?: SceneAnchorResolver) {
     clear();
+    const descMap = new Map(result.objects.map((item) => [item.id, item]));
+    // 第一遍：建对象并摆到自己的坐标（组里的零件，这个坐标就是相对父级的局部坐标）
     for (const desc of result.objects) {
       const object = makeObject(desc);
       object.name = desc.id;
@@ -418,7 +434,17 @@ export function createSceneObjectLayer(): SceneObjectLayer {
       if (desc.rotation) object.rotation.set(desc.rotation[0], desc.rotation[1], desc.rotation[2]);
       if (typeof desc.scale === 'number') object.scale.setScalar(desc.scale);
       else if (Array.isArray(desc.scale)) object.scale.set(desc.scale[0], desc.scale[1], desc.scale[2]);
-      // attach：挂到本体的节点下，position 就是相对该节点的局部坐标，跟着转向/摇摆
+      nodes.set(desc.id, object);
+    }
+    // 第二遍：建立父子关系。组整体移动/转动时，零件跟着走，不用重算零件坐标
+    for (const desc of result.objects) {
+      const object = nodes.get(desc.id)!;
+      const parent = desc.group ? nodes.get(desc.group) ?? null : null;
+      if (parent && parent !== object && !createsCycle(desc.id, desc.group!, descMap)) {
+        parent.add(object);
+        continue;
+      }
+      // attach：挂到本体节点下，position 是相对该节点的局部坐标，跟着转向/摇摆
       const anchor = desc.attach ? resolveAnchor?.(desc.attach) ?? null : null;
       if (anchor) {
         anchor.add(object);
@@ -426,7 +452,6 @@ export function createSceneObjectLayer(): SceneObjectLayer {
       } else {
         group.add(object);
       }
-      nodes.set(desc.id, object);
     }
     animated = result.animations.flatMap((spec) => {
       const object = nodes.get(spec.id);

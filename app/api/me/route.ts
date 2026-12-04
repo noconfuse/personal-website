@@ -9,7 +9,7 @@ import {
   MAX_SCENE_ANIMATIONS, MAX_SCENE_CODE_CHARS, MAX_SCENE_OBJECTS, SCENE_MOODS,
   normalizeNodeEdit, type SceneMood, type SceneNodeEdit,
 } from '@/components/room/scene-descriptors';
-import { sceneBlockedReason } from '@/lib/scene-precheck';
+import { sceneBlockedReason, scenePlacementNote } from '@/lib/scene-precheck';
 import { storeDel, storeGet, storeIncr, storeSet, storeSetOnce } from '@/lib/shared-store';
 
 export const runtime = 'nodejs';
@@ -268,7 +268,10 @@ function sanitizeRoomContext(input: unknown): RoomContext | undefined {
   const sceneVersion = /^v\d{1,4}$/.test(rawVersion) ? rawVersion.slice(0, 6) : undefined;
   const sceneVersionCount = clamp(Math.floor(num('sceneVersionCount', 0)), 0, 20);
   const sceneReverted = typeof data.sceneReverted === 'boolean' ? data.sceneReverted : false;
-  const sceneMap = typeof data.sceneMap === 'string' ? data.sceneMap.slice(0, 1400) : undefined;
+  // 房间地图含方位速查、固定物占位区间和空地清单，是模型写 room_code 前的唯一依据；
+  // 必须整份送达，截断会让模型只知道几个中心点、不知道哪里已经站着东西。
+  // 物件清单随家具件数增长：中文满编约 2.6k 字符、英文约 4.9k，上限按 8k 留足余量。
+  const sceneMap = typeof data.sceneMap === 'string' ? data.sceneMap.slice(0, 8000) : undefined;
   // 完整 id 列表只给服务端预检用，不进提示词；否则物件多了会把对话撑爆
   const readIds = (value: unknown, max: number): string[] | undefined => Array.isArray(value)
     ? value.filter((entry): entry is string => typeof entry === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(entry)).slice(0, max)
@@ -698,6 +701,8 @@ export async function POST(request: NextRequest) {
       try {
         let round = 0;
         let nudged = false;
+        /** 最后一轮被拦下的原因：三轮都被同一类问题打回时，得把原因说给人听 */
+        let lastBlocked = '';
         // eslint-disable-next-line no-constant-condition
         while (true) {
           // 上一轮可能刚把额度用完，别再开一轮烧钱
@@ -737,7 +742,14 @@ export async function POST(request: NextRequest) {
                 ? (pcBlockedReason(call.function.name, call.function.arguments, roomContext, locale)
                   ?? sceneBlockedReason(call.function.name, call.function.arguments, roomContext, locale))
                 : null;
-              const result = blocked ?? executeTool(call.function.name, call.function.arguments, locale);
+              let result = blocked ?? executeTool(call.function.name, call.function.arguments, locale);
+              // 把引擎算出的真实落点回传给模型：否则它只能凭自己写的意图编方位，
+              // 就会出现「说放杂物堆顶上、画面里却立在正前方」这种话不对版。
+              if (!blocked && call.function.name === 'room_code') {
+                const placement = scenePlacementNote(call.function.name, call.function.arguments, roomContext, locale);
+                if (placement) result = `${result}\n${placement}`;
+              }
+              if (blocked) lastBlocked = blocked;
               messages.push({ role: 'tool', content: result, tool_call_id: call.id });
               // 执行不了的指令就别再推给前端，免得场景里再弹一次同样的提示
               if (persona === 'robot' && !blocked) {
@@ -783,7 +795,16 @@ export async function POST(request: NextRequest) {
           if (!roundEmitted && roomCommands.length) {
             sendText(locale === 'zh' ? '好了。' : 'Done.');
           } else if (!roundEmitted && !roomCommands.length) {
-            send({ __error: locale === 'zh' ? '我这个「我」暂时走神了，再问一次？' : 'It said nothing. Please try again.' });
+            // 三轮都被拦下来时，「走神了」是假话：明明有原因，只是没人说出来。
+            // 把最后一条失败原因直接讲给玩家，让他知道该换个说法或换小一点。
+            if (lastBlocked) {
+              const detail = lastBlocked.replace(/^失败：/, '').slice(0, 60);
+              sendText(locale === 'zh'
+                ? `这次没加成——${detail}。换个小一点的，或者换个位置再试试。`
+                : `That did not go in — ${detail.replace(/^Failed:\s*/, '')}. Try something smaller or somewhere else.`);
+            } else {
+              send({ __error: locale === 'zh' ? '我这个「我」暂时走神了，再问一次？' : 'It said nothing. Please try again.' });
+            }
           }
           break;
         }

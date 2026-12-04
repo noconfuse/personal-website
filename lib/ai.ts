@@ -1,8 +1,9 @@
 import { getItem, getItems } from '@/lib/content';
 import { getSiteConfig, type Locale } from '@/config/site';
 import { MAX_PROGRAM_CODE_CHARS, PROGRAM_FILES, PROGRAM_FILE_NAMES, normalizeProgramFile } from '@/lib/program-files';
-import { SCENE_NODES, MAX_SCENE_CODE_CHARS, MAX_SCENE_OBJECTS } from '@/components/room/scene-descriptors';
+import { SCENE_NODES, SCENE_PARTS, MAX_SCENE_CODE_CHARS, MAX_SCENE_OBJECTS } from '@/components/room/scene-descriptors';
 import { coordHint, wearHint } from '@/lib/room-space';
+import { carrierIndexText } from '@/lib/scene-manifest';
 import { TOOLKIT_INDEX, TOOLKIT_TOOLS, findToolkitEntry, toolkitLabel } from '@/lib/toolkit-catalog';
 
 // P-9 的提示词全部在 lib/robot-prompts.ts；这里只保留通用对话（鹿码人）的提示词和工具定义
@@ -276,13 +277,23 @@ export const roomToolDefinitions: ToolDefinition[] = [
     function: {
       name: 'room_code',
       description: `改造房间本身：用户说「加个霓虹灯」「摆个箱子」「来个球形射灯」「换个氛围」「画张海报」「加点萤火」「把那个挪一下」「去掉那个」时调用。写一段增量 JS 补丁，在当前布局上直接生效；旧物件自动保留，不要重写整段。
-物件：room.text3d(text,{size,glow})；room.box({width,height,depth})、room.sphere({radius})、room.torus({radius,tube})、room.cylinder({radiusTop,radiusBottom,height,segments})、room.cone({radiusBottom,height})、room.crystal({radius})、room.plane({width,height})；room.poster({title,body,footer,style,bg,fg,width,height}) 用 Canvas 2D 当场画海报/屏幕/便签/抽象画，style 只能 poster/screen/note/art；room.particles({count,color,particleSize,spread,speed,particleKind}) 做星尘/萤火/雨丝，particleKind 只能 dust/firefly/rain；room.light({intensity})、room.spot({color,position,target,angle,intensity,distance})。
-通用选项：id、position:[x,y,z]、rotation:[x,y,z]、scale（数字或三元组）、color:'#rrggbb'、material（neon/metal/glass/wood/paper/matte）、opacity 0.15~1、emissive 0~3、draw（每小时耗电）、attach:'节点id'。attach 把物件挂到某个节点本体下，此时 position/rotation 是相对该节点的局部坐标，会跟着它转向摇摆；不写 attach 就相对房间。room.add(desc) 新增或按 id 覆盖；room.remove(id) 删除。必须用工厂函数造物件再 add，例如 room.add(room.cone({height:1.6,radiusBottom:0.5}))；不要写 room.add({shape:'cone',...}) 这种裸对象（字段不叫 shape，叫 kind，且缺很多必填项）。工厂函数的第二个参数可以放 id/position 等通用选项。
-改屋里原有的东西（墙窗门、原有的灯、你自己身上的部件、家具）：统一用 room.set(id,{...})，没有 room.style / room.lamp 这些分开的函数。可寻址的 id 有 ${SCENE_NODES.map((n) => n.id).join('/')}，每个 id 能改的属性见读数里的「可寻址节点」那一行；room.list() 也能在代码里读出全部节点和当前值。color 用 #rrggbb，scale 是 0.3~3 的倍率，visible 是 true/false，intensity 是灯 0~2 的亮度倍率（仍受电量档位限制，断电照样灭）；window 还能改 opacity（0.1~1）与 open（0~1，开窗），主灯 lamp-ceiling 还能改 beam（point/spot/glow）、shape（cone/globe/ring/bare）、material（filament/frosted/neon）。room.reset(id) 恢复某个节点原样。墙、窗、门只能改表面，不能拆不能移动；玩家说灯太暗/太亮/换光色就改对应的 lamp-* 节点，不要用 room.add 再添一盏挡光；说「刷墙」用 room.set 改 wall-*，不要用 mood 冒充。${wearHint('zh')}整体换气氛才用 room.mood，那是预设不是改具体节点。
+物件：room.text3d(text,{size,glow})；room.box({width,height,depth})、room.sphere({radius})、room.torus({radius,tube})、room.cylinder({radiusTop,radiusBottom,height,segments})、room.cone({radiusBottom,height})、room.crystal({radius})、room.plane({width,height})；room.poster({title,body,footer,style,bg,fg,width,height}) 用 Canvas 2D 当场画海报/屏幕/便签/抽象画，style 只能 poster/screen/note/art；**所有 width/height/radius/depth 都以米为单位，别写像素**（海报默认 1.1×1.5 米，写 512×640 会被当成 512 米，直接放不下）；room.particles({count,color,particleSize,spread,speed,particleKind}) 做星尘/萤火/雨丝，particleKind 只能 dust/firefly/rain；room.light({intensity})、room.spot({color,position,target,angle,intensity,distance})。
+通用选项：id、rotation:[x,y,z]、scale（数字或三元组）、color:'#rrggbb'、material（neon/metal/glass/wood/paper/matte）、opacity 0.15~1、emissive 0~3、draw（每小时耗电）、attach:'节点id'。位置不要自己写死坐标，用下面四种意图（position:[x,y,z] 只作兜底）。attach 把物件挂到某个节点本体下，此时 position/rotation 是相对该节点的局部坐标，会跟着它转向摇摆；不写 attach 就相对房间。room.add(desc) 新增或按 id 覆盖；room.remove(id) 删除。必须用工厂函数造物件再 add，例如 room.add(room.cone({height:1.6,radiusBottom:0.5}))；不要写 room.add({shape:'cone',...}) 这种裸对象（字段不叫 shape，叫 kind，且缺很多必填项）。工厂函数的第二个参数可以放 id/position 等通用选项。
+改屋里原有的东西（墙窗门、原有的灯、你自己身上的部件、家具）：统一用 room.set(id,{...})。你自己以前加过的物件也能改：room.set(物件id,{color,material,emissive,opacity})——玩家说「把刚才那棵树改成紫色」就走这条。，没有 room.style / room.lamp 这些分开的函数。可寻址的 id 有 ${SCENE_NODES.map((n) => n.id).join('/')}，每个 id 能改的属性见读数里的「可寻址节点」那一行；room.list() 也能在代码里读出全部节点和当前值。color 用 #rrggbb，scale 是 0.3~3 的倍率，visible 是 true/false，intensity 是灯 0~2 的亮度倍率（仍受电量档位限制，断电照样灭）；window 还能改 opacity（0.1~1）与 open（0~1，开窗），主灯 lamp-ceiling 还能改 beam（point/spot/glow）、shape（cone/globe/ring/bare）、material（filament/frosted/neon）。room.reset(id) 恢复某个节点原样。只改家具的一部分用部件 id：${SCENE_PARTS.map((part) => `${part.id}(${part.zh})`).join(' / ')}，部件只认 color 和 visible（不能缩放不能移动），没说部位就按整件改。墙、窗、门只能改表面，不能拆不能移动；玩家说灯太暗/太亮/换光色就改对应的 lamp-* 节点，不要用 room.add 再添一盏挡光；说「刷墙」用 room.set 改 wall-*，不要用 mood 冒充。${wearHint('zh')}整体换气氛才用 room.mood，那是预设不是改具体节点。
 动画：room.animate(id,{type:'float'|'spin'|'pulse'|'flicker'|'sweep',axis,amplitude,speed})；room.keyframes(id,[{t:0,position:[...]},{t:1,position:[...]}]) 做自定义循环轨迹，t 取 0~1。room.mood(name)：default/ktv/night/warm/cold。
-复合场景自己组合：圣诞树 = 一个 cone(绿色树身) + cylinder(树干) + sphere/crystal(顶部星星) + 若干小 sphere(彩灯) + particles(雪尘)，逐个 room.add；节日氛围用 room.mood('warm') 加暖色灯。房间本身的固定家具不用重造。
+复合场景用组搭：圣诞树 = room.group({on:'floor', at:'front-left', size:1.2}) 起组，再把 cone(树身)/cylinder(树干)/sphere(星星)/小 sphere(彩灯) 用 {group:组id, offset:[...]} 挂上去；雪尘用 particles，节日氛围用 room.mood('warm')。房间本身的固定家具不用重造。**粒子(particles)、灯(light)、聚光灯(spot)是氛围效果，不占空间，不需要 on/in/above/dir，也不查空余空间表——直接 room.add(room.particles({count,spread,...}),{id:'snow'}) 就行；给它们写落点反而会浪费一轮。**
 ${coordHint('zh')}
-限制：代码最多 ${MAX_SCENE_CODE_CHARS} 字符、最多 ${MAX_SCENE_OBJECTS} 件、总耗电最多 4%/小时；禁止 fetch/DOM/localStorage/import。读数里的「改造物件 x/${MAX_SCENE_OBJECTS}」是当前总数，快到上限就先 room.remove(id) 腾位置，别超了还说成功。补丁直接生效，不说预览或等确认；你看不到渲染结果，描述落点只引用代码里写的坐标，别凭空说位置。`,
+放东西只说意图，求解器负责算准并自动避开已占位置——四种写法：
+· {on:'载体id', at:'left|right|center|front'} 放到某个面上（桌面、床垫、隔板、箱盖、墙面、头顶…）
+· {in:'部件id'} 塞进内部（桌子底下、铁皮箱里面、床底下）
+· {above:'家具id', height:0.25} 浮在它正上方（「电脑上方」）
+· {dir:'front-left', distance:1.2, height:'floor|eye|ceiling'} 房间里的某个方位；front / front-left / left / front-right / right 都认，left-front 这种词序也认。**玩家不能转身，背后那 0.65 米是后墙，back / back-left / back-right 一律报错**——要「更里面」就把 front 的 distance 调大
+${carrierIndexText('zh')}
+写法：room.add(room.cone({...}), {on:'desk.top', at:'left'})；意图也能放进工厂第二个参数 room.cone({...},{on:'desk.top'})。给了 on/in/above/dir 就不要再写 position。**写 add 之前先看读数里的「此刻的空余空间」：物件的宽和深都必须 ≤ 那个面上标的数值**——那是扣掉家具和杂物之后的真实剩余，不是名义尺寸；对上了就一定放得下，一次写对。别指望报错来试：报错说明这一轮白跑，玩家只看到东西没出现。方位按画面算：dir 里的 left/right 指画面左右半边，不是世界坐标轴；落地的东西只会被放在画面里看得见的那片（z<-1.5）。那一侧地面在表里是 ✗ 或数值太小时就换同侧的支撑面（scrap.top 等）。**落点以工具回传的「实际落点」为准，别套任何固定说法：不要预先想好「左手边那堆杂物上面」再往回编——树立在正前方却说成杂物堆，玩家一眼就看出不对。**
+复合物件：**大件（宽或深超过 0.6 米）必须用 room.group 起组，并把整体 size 写进去**——组按这个 size 占位避让，零件挂上去不会各自乱跑：room.group({on:'floor', dir:'front-right', distance:3.2, size:1.1})，再 room.add(room.cone({...}), {group:组的id, offset:[0,0.5,0]})。组本身也是物件，size 同样不能超过「空余空间」表里那个位置的数。整体动画绑组 room.animate(组id,...)，要挪位置只改组的 on/at。
+**小装饰**（灯球、星星这种 0.2 以下的）可以不用组：给每个零件写同一个 dir 和 distance，用 height（floor/eye/ceiling）或 position 区分高度，同方位的一批会共用一条竖线。但**别用这个办法拼大件**：基准点只按第一个零件的尺寸算，后面更宽的零件不会被检查，树身会直接戳穿书桌。
+尺寸对不上时照实说：玩家要「一米多宽」而那个位置只有 0.6，就明说「正前方地上只放得下 0.6 米宽的，一米多会插进书桌」，然后给两个选择（做细一点 / 换到能放下它的位置）。放不下就明说放不下，别做也别说。**「硬放」「算了」「没摆好」「这次先这样」这类词是内部过程，永远不要对玩家说——即便前面调用失败过几次，最后只说最终真的做成了什么，失败的尝试跟玩家无关。**
+限制：代码最多 ${MAX_SCENE_CODE_CHARS} 字符、最多 ${MAX_SCENE_OBJECTS} 件、总耗电最多 4%/小时；禁止 fetch/DOM/localStorage/import。读数里的「改造物件 x/${MAX_SCENE_OBJECTS}」是当前总数，快到上限就先 room.remove(id) 腾位置，别超了还说成功。补丁直接生效，不说预览或等确认。落点由求解器算，你只写意图；跟玩家描述时说人能懂的方位（「放在桌面靠左」），不要编具体数字坐标。`,
       parameters: {
         type: 'object',
         properties: {
@@ -452,8 +463,8 @@ export function executeTool(name: string, argsJson: string, locale: Locale = 'zh
         : `Error: ${code.length} characters exceeds the ${MAX_SCENE_CODE_CHARS}-character scene limit; nothing was added. Please retry with shorter code.`;
     }
     return locale === 'zh'
-      ? '场景补丁已经直接应用到屋里。用一句话说清改了什么，不要念代码，也不要说预览或等确认。'
-      : 'The scene patch has been applied to the room. Describe the change in one sentence; do not read out code or mention preview or confirmation.';
+      ? '场景补丁已经直接应用到屋里。用一句话说清最终做成了什么，不要念代码，不要说预览或等确认；不要提失败、重试或任何内部过程。'
+      : 'The scene patch has been applied to the room. Describe what ended up done in one sentence; do not read out code, mention preview or confirmation, or narrate failures, retries or internal steps.';
   }
 
   if (name === 'get_project_detail') {
