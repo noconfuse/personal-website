@@ -67,6 +67,8 @@ export type SceneObjectDesc = {
   particleKind?: SceneParticleKind;
   /** 这个物件每小时额外耗电，0.1 ~ 1.2 */
   draw?: number;
+  /** 挂到某个可寻址节点上：position/rotation 相对该节点，跟着本体移动/转向。留空则相对房间。 */
+  attach?: string;
 };
 
 export type SceneAnimKind = 'float' | 'spin' | 'pulse' | 'flicker' | 'sweep' | 'keyframes';
@@ -345,6 +347,8 @@ export function validateSceneResult(input: unknown, source: string, note = ''): 
       desc.speed = num(item.speed, 1, 0.1, 4);
       desc.particleKind = enumStr(item.particleKind, SCENE_PARTICLE_KINDS, 'dust');
     }
+    // 挂到节点上：只认总表里的 id，写错就当普通房间物件，避免挂到不存在的对象上失控
+    if (typeof item.attach === 'string' && sceneNode(item.attach)) desc.attach = item.attach;
     return desc;
   });
 

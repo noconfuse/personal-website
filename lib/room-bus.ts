@@ -8,7 +8,7 @@
  * - `pc.*`：房间里那台电脑（开应用、放歌、跑命令、写程序并运行）
  */
 export type PcAppId =
-  | 'explorer' | 'browser' | 'editor' | 'cocos' | 'trae'
+  | 'explorer' | 'browser' | 'editor' | 'terminal' | 'cocos' | 'trae'
   | 'codex' | 'robot' | 'mines' | 'music' | 'web';
 
 export type PcCommand =

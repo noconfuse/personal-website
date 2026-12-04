@@ -1,7 +1,8 @@
 /**
- * 房间音效引擎：用 Web Audio API 纯代码实时合成，不加载任何音频文件、零依赖。
+ * 房间音效引擎：用 Web Audio API 实时合成；收音机语音读取预生成的 mp3，失败自动退回纯噪声。
  * import 时不触碰 window / AudioContext，能力都在函数内部惰性获取，服务端调用任何方法都是安全 no-op。
  */
+export type RadioStation = 0 | 1 | 2; // 0=87.3 旧广播 / 1=104.7 递归信号 / 2=121.5 空台
 export type AudioEngine = {
   start(): void;
   suspend(): void;
@@ -10,9 +11,15 @@ export type AudioEngine = {
   hover(): void;
   open(): void;
   close(): void;
-  radio(): void;
+  radio(station?: RadioStation, locale?: 'zh' | 'en'): void;
+  radioOff(): void;
+  /** 拨掉收音机自己的开关：沙沙和台声全停，只剩那个不该还在的声音 */
+  powerOff(): void;
   tv(): void;
   unlock(): void;
+  boxOpen(): void;
+  /** 配电箱总闸：脱扣跳下来，或者被人推上去 */
+  breaker(): void;
   error(): void;
   dispose(): void;
 };
@@ -26,6 +33,19 @@ export function createAudioEngine(): AudioEngine {
   let muted = false;
   let dripTimer = 0;
   let humTimer = 0;
+  // 收音机：当前频段、该频段的常驻节点、语音定时器、换台时的淡出计时器
+  let radioStation: RadioStation | null = null;
+  let radioNodes: AudioNode[] = [];
+  // AudioBufferSourceNode 与 OscillatorNode 都有 stop()，统一按最小接口收集
+  type Stoppable = { stop(): void };
+  let radioStoppables: Stoppable[] = [];
+  let radioTimers: number[] = [];
+  let radioGain: GainNode | null = null;
+  // 收音机关掉之后，那个声音还留着：它得有自己的通道，不能挂在收音机的音量上
+  let afterglowOn = false;
+  let afterglowTimer = 0;
+  let afterglowNodes: AudioNode[] = [];
+  let afterglowStoppables: Stoppable[] = [];
   const ambientNodes: AudioNode[] = [];
   const ambientOscs: OscillatorNode[] = [];
   // 白噪声 buffer，自己生成并复用
@@ -161,22 +181,158 @@ export function createAudioEngine(): AudioEngine {
     noiseBurst(t, 0.035, 0.06, 'bandpass', 1300, 1.0, master);
     tone('triangle', 300, 240, t, 0.1, 0.05, master);
   }
-  // 收音机：静电噪声 → 频段漂移扫频 → 收尾残留电流嗡声
-  function radio(): void {
+  // ---- 收音机：三个频段，换台时淡出旧的、淡入新的 ----
+  function clearRadio(): void {
+    for (const timer of radioTimers) window.clearTimeout(timer);
+    radioTimers = [];
+    for (const node of radioStoppables) { try { node.stop(); } catch { /* 已停止 */ } }
+    radioStoppables = [];
+    for (const node of radioNodes) { try { node.disconnect(); } catch { /* 已断开 */ } }
+    radioNodes = [];
+    radioGain = null;
+  }
+  function radioOff(): void {
+    clearAfterglow();
+    if (!ctx || radioStation === null) return;
+    clearRadio();
+    radioStation = null;
+  }
+  // 关机之后残留的那个声音：它不挂在收音机的通道上，也不受开关影响
+  function clearAfterglow(): void {
+    afterglowOn = false;
+    if (afterglowTimer) { window.clearTimeout(afterglowTimer); afterglowTimer = 0; }
+    for (const node of afterglowStoppables) { try { node.stop(); } catch { /* 已停止 */ } }
+    afterglowStoppables = [];
+    for (const node of afterglowNodes) { try { node.disconnect(); } catch { /* 已断开 */ } }
+    afterglowNodes = [];
+  }
+  function playAfterglow(): void {
+    if (!ctx || !master || !afterglowOn || muted) return;
+    const c = ctx; const m = master;
+    fetch('/audio/radio/still-robot.wav')
+      .then(function (r) { return r.ok ? r.arrayBuffer() : Promise.reject(new Error(String(r.status))); })
+      .then(function (raw) { return c.decodeAudioData(raw); })
+      .then(function (buf) {
+        if (!ctx || !afterglowOn) return;
+        const src = c.createBufferSource(); src.buffer = buf;
+        const g = c.createGain(); const t = c.currentTime; const dur = buf.duration;
+        // 比开着的时候更轻：机器已经关了，它却还在更远的地方说同样的三个字
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.exponentialRampToValueAtTime(0.42, t + 0.7);
+        g.gain.setValueAtTime(0.42, t + Math.max(0.7, dur - 0.4));
+        g.gain.exponentialRampToValueAtTime(0.0001, t + dur + 0.45);
+        src.connect(g); g.connect(m);
+        src.start(t); src.stop(t + dur + 0.5);
+        afterglowNodes.push(src, g); afterglowStoppables.push(src);
+        src.onended = function () { src.disconnect(); g.disconnect(); };
+      })
+      .catch(function () { /* 加载失败：什么都不剩，也不阻塞 */ });
+    afterglowTimer = window.setTimeout(playAfterglow, 9000 + Math.random() * 6000);
+  }
+  function powerOff(): void {
     if (!ctx || !master || !started || muted) return;
+    clearRadio();
+    radioStation = null;
+    // 老开关拨回去：塑料拨片弹回，接点断开
     const t = ctx.currentTime;
-    noiseBurst(t, 0.35, 0.16, 'highpass', 1200, 0.7, master);
-    const buf = getNoise();
-    if (buf) {
-      const src = ctx.createBufferSource(); src.buffer = buf; src.loop = true;
-      const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 3;
-      bp.frequency.setValueAtTime(400, t + 0.28); bp.frequency.exponentialRampToValueAtTime(3200, t + 1.05); bp.frequency.exponentialRampToValueAtTime(900, t + 1.5);
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.0001, t + 0.28); g.gain.exponentialRampToValueAtTime(0.13, t + 0.45); g.gain.setValueAtTime(0.13, t + 1.05); g.gain.exponentialRampToValueAtTime(0.0001, t + 1.55);
-      src.connect(bp); bp.connect(g); g.connect(master); src.start(t + 0.28); src.stop(t + 1.6);
-      src.onended = function () { src.disconnect(); bp.disconnect(); g.disconnect(); };
+    noiseBurst(t, 0.04, 0.18, 'bandpass', 2600, 1.8, master);
+    tone('triangle', 520, 260, t, 0.07, 0.09, master);
+    // 屋里安静下来，然后那三个字从别的地方回来
+    afterglowOn = true;
+    afterglowTimer = window.setTimeout(playAfterglow, 1500);
+  }
+  // 87.3：新闻联播腔的「别喝海水」，从噪声里浮出来一次，之后偶尔再飘出
+  function playRadioVoice(locale: 'zh' | 'en'): void {
+    if (!ctx || !radioGain || muted) return;
+    const url = locale === 'en' ? '/audio/radio/do-not-drink-en.mp3' : '/audio/radio/do-not-drink-zh.mp3';
+    const c = ctx; const dest = radioGain;
+    fetch(url).then(function (r) { return r.ok ? r.arrayBuffer() : Promise.reject(new Error(String(r.status))); })
+      .then(function (raw) { return c.decodeAudioData(raw); })
+      .then(function (buf) {
+        if (!ctx || radioStation !== 0) return; // 已换台/关面板，丢弃过期结果
+        const src = c.createBufferSource(); src.buffer = buf;
+        const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1300; bp.Q.value = 0.7;
+        const g = c.createGain(); const t = c.currentTime; const dur = buf.duration;
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.exponentialRampToValueAtTime(0.9, t + 0.45);
+        g.gain.setValueAtTime(0.9, t + Math.max(0.6, dur - 0.4));
+        g.gain.exponentialRampToValueAtTime(0.0001, t + dur + 0.25);
+        src.connect(bp); bp.connect(g); g.connect(dest);
+        src.start(t); src.stop(t + dur + 0.3);
+        radioNodes.push(src, bp, g);
+        src.onended = function () { src.disconnect(); bp.disconnect(); g.disconnect(); };
+      })
+      .catch(function () { /* 语音文件加载失败：只剩沙沙，不阻塞 */ });
+    // 十几秒后再飘一次，营造"守着听才抓得到"
+    radioTimers.push(window.setTimeout(function () {
+      if (radioStation === 0) playRadioVoice(locale);
+    }, 16000 + Math.random() * 8000));
+  }
+  // 104.7：轻声电子机器人说「还在。还在。还在。」——共振峰合成，纯电子声源，贴着机器人听的小音量
+  function playRecursionVoice(): void {
+    if (!ctx || !radioGain || muted) return;
+    const url = '/audio/radio/still-robot.wav';
+    const c = ctx; const dest = radioGain;
+    fetch(url).then(function (r) { return r.ok ? r.arrayBuffer() : Promise.reject(new Error(String(r.status))); })
+      .then(function (raw) { return c.decodeAudioData(raw); })
+      .then(function (buf) {
+        if (!ctx || radioStation !== 1) return; // 已换台/关面板，丢弃过期结果
+        const src = c.createBufferSource(); src.buffer = buf;
+        const g = c.createGain(); const t = c.currentTime; const dur = buf.duration;
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.exponentialRampToValueAtTime(1, t + 0.3);
+        g.gain.setValueAtTime(1, t + Math.max(0.4, dur - 0.3));
+        g.gain.exponentialRampToValueAtTime(0.0001, t + dur + 0.25);
+        src.connect(g); g.connect(dest);
+        src.start(t); src.stop(t + dur + 0.3);
+        radioNodes.push(src, g); radioStoppables.push(src);
+        src.onended = function () { src.disconnect(); g.disconnect(); };
+      })
+      .catch(function () { /* 语音文件加载失败：静默，不阻塞 */ });
+    // 不给自己留空隙：一句话刚落下就又从头来一遍，像是那个进程从没停下过
+    radioTimers.push(window.setTimeout(function () {
+      if (radioStation === 1) playRecursionVoice();
+    }, 4000 + Math.random() * 1500));
+  }
+  function radio(station: RadioStation = 0, locale: 'zh' | 'en' = 'zh'): void {
+    clearAfterglow();
+    if (!ctx || !master || !started || muted) return;
+    const switching = radioStation !== station;
+    if (switching) clearRadio();
+    radioStation = station;
+    const t = ctx.currentTime;
+    radioGain = ctx.createGain();
+    radioGain.gain.setValueAtTime(switching ? 0.0001 : 1, t);
+    radioGain.gain.linearRampToValueAtTime(1, t + 0.35);
+    radioGain.connect(master);
+    radioNodes.push(radioGain);
+    // 底噪：87.3 / 121.5 有沙沙；104.7 是贴着机器人听的轻声，不加底噪
+    if (station !== 1) {
+      const buf = getNoise();
+      if (buf) {
+        const src = ctx.createBufferSource(); src.buffer = buf; src.loop = true;
+        const bp = ctx.createBiquadFilter(); bp.type = 'bandpass';
+        bp.frequency.value = 1100; bp.Q.value = 0.7;
+        const g = ctx.createGain(); g.gain.value = 0.06;
+        src.connect(bp); bp.connect(g); g.connect(radioGain); src.start(t);
+        radioNodes.push(src, bp, g); radioStoppables.push(src);
+      }
     }
-    tone('sine', 120, 116, t + 1.5, 0.8, 0.05, master);
+    // 换台时的调谐扫频
+    if (switching) {
+      noiseBurst(t, 0.3, 0.14, 'highpass', 1200, 0.7, radioGain);
+      tone('sine', 300, 900, t, 0.25, 0.04, radioGain);
+    }
+    if (station === 0) {
+      radioTimers.push(window.setTimeout(function () {
+        if (radioStation === 0) playRadioVoice(locale);
+      }, 1200));
+    } else if (station === 1) {
+      radioTimers.push(window.setTimeout(function () {
+        if (radioStation === 1) playRecursionVoice();
+      }, 700));
+    }
+    // 121.5 只有噪声
   }
   // 电视通电：短促脆的静电爆响 + CRT 高频啸叫（很快衰减）
   function tv(): void {
@@ -194,6 +350,29 @@ export function createAudioEngine(): AudioEngine {
     tone('sine', 294, 294, t + 0.09, 0.55, 0.13, master);
     tone('triangle', 98, 98, t, 0.6, 0.07, master);
   }
+  // 箱盖真的打开：锁扣弹开、铰链涩响、盖子磕到桌沿
+  function boxOpen(): void {
+    if (!ctx || !master || !started || muted) return;
+    const t = ctx.currentTime;
+    // 锁扣
+    noiseBurst(t, 0.035, 0.16, 'bandpass', 3200, 2.4, master);
+    tone('sine', 1180, 760, t, 0.05, 0.07, master);
+    // 铰链：两条略微失谐的锯齿，涩
+    tone('sawtooth', 168, 104, t + 0.12, 0.46, 0.05, master);
+    tone('sawtooth', 171, 99, t + 0.16, 0.4, 0.035, master);
+    noiseBurst(t + 0.1, 0.42, 0.05, 'bandpass', 900, 1.6, master);
+    // 盖子落定
+    tone('sine', 70, 44, t + 0.54, 0.34, 0.1, master);
+    noiseBurst(t + 0.54, 0.12, 0.06, 'lowpass', 240, 0.8, master);
+  }
+  // 总闸：脱扣是干硬的一声「咔」，后面拖着一点电流塌下去的低频
+  function breaker(): void {
+    if (!ctx || !master || !started || muted) return;
+    const t = ctx.currentTime;
+    noiseBurst(t, 0.028, 0.2, 'bandpass', 2700, 2.2, master);
+    tone('square', 148, 58, t, 0.14, 0.075, master);
+    noiseBurst(t + 0.02, 0.22, 0.07, 'lowpass', 360, 0.8, master);
+  }
   // 密码错误：沉闷短促的低频撞击
   function error(): void {
     if (!ctx || !master || !started || muted) return;
@@ -204,10 +383,11 @@ export function createAudioEngine(): AudioEngine {
   function dispose(): void {
     if (dripTimer) { window.clearTimeout(dripTimer); dripTimer = 0; }
     if (humTimer) { window.clearTimeout(humTimer); humTimer = 0; }
+    clearRadio(); clearAfterglow(); radioStation = null;
     for (let i = 0; i < ambientOscs.length; i++) ambientOscs[i].stop();
     for (let i = 0; i < ambientNodes.length; i++) ambientNodes[i].disconnect();
     ambientOscs.length = 0; ambientNodes.length = 0; humGain = null;
     if (ctx) { const c = ctx; ctx = null; master = null; noiseBuffer = null; started = false; void c.close(); }
   }
-  return { start, suspend, setMuted, isMuted, hover, open, close, radio, tv, unlock, error, dispose };
+  return { start, suspend, setMuted, isMuted, hover, open, close, radio, radioOff, powerOff, tv, unlock, boxOpen, breaker, error, dispose };
 }

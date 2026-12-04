@@ -46,11 +46,11 @@ type Work = { title: string; year: string; description: string; tags: string[]; 
 type Post = { title: string; date: string; description: string; readingTime: string; tags: string[]; content: string };
 type Profile = { intro: string; facts: ReadonlyArray<readonly [string, string]> };
 
-type AppId = 'explorer' | 'browser' | 'editor' | 'cocos' | 'trae' | 'codex' | 'robot' | 'mines' | 'music' | 'web';
+type AppId = 'explorer' | 'browser' | 'editor' | 'terminal' | 'cocos' | 'trae' | 'codex' | 'robot' | 'mines' | 'music' | 'web';
 type GlyphName = AppId | 'pc' | 'recycle';
 type BrowserTab = 'archive' | 'about' | 'log' | 'tools';
 type EditorMode = ProgramFileId;
-type ExplorerFolder = 'home' | 'music' | 'archive' | 'log' | 'recycle';
+type ExplorerFolder = 'home' | 'music' | 'photos' | 'archive' | 'log' | 'recycle';
 type Cell = { mine: boolean; revealed: boolean; flagged: boolean; adjacent: number };
 type ContextMenu =
   | { kind: 'desktop'; x: number; y: number }
@@ -60,15 +60,15 @@ type ContextMenu =
   | { kind: 'taskapp'; x: number; y: number; id: AppId }
   | { kind: 'text'; x: number; y: number };
 
-const DESKTOP_IDS: AppId[] = ['explorer', 'browser', 'editor', 'cocos', 'trae', 'codex', 'robot', 'mines', 'music'];
+const DESKTOP_IDS: AppId[] = ['explorer', 'browser', 'editor', 'terminal', 'cocos', 'trae', 'codex', 'robot', 'mines', 'music'];
 const ALL_IDS: AppId[] = [...DESKTOP_IDS, 'web'];
 /** 八个方向的拖拽把手 */
 const RESIZE_DIRS = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'] as const;
 const WINDOW_W: Record<AppId, number> = {
-  explorer: 720, browser: 820, editor: 780, cocos: 560, trae: 560, codex: 560, robot: 620, mines: 420, music: 600, web: 860,
+  explorer: 720, browser: 820, editor: 780, terminal: 700, cocos: 560, trae: 560, codex: 560, robot: 620, mines: 420, music: 600, web: 860,
 };
 const WINDOW_H: Record<AppId, number> = {
-  explorer: 460, browser: 560, editor: 540, cocos: 380, trae: 380, codex: 380, robot: 560, mines: 480, music: 560, web: 580,
+  explorer: 460, browser: 560, editor: 540, terminal: 420, cocos: 380, trae: 380, codex: 380, robot: 560, mines: 480, music: 560, web: 580,
 };
 
 /** 拖边改大小的下限与可视上限（上限和 CSS 的 max-width / max-height 保持一致） */
@@ -91,6 +91,7 @@ const defaultPositions = (): Record<AppId, { x: number; y: number }> => ({
   explorer: { x: 80, y: 48 },
   browser: { x: 120, y: 58 },
   editor: { x: 180, y: 78 },
+  terminal: { x: 220, y: 110 },
   cocos: { x: 220, y: 62 },
   trae: { x: 260, y: 88 },
   codex: { x: 300, y: 70 },
@@ -167,7 +168,7 @@ function runnableCode(id: EditorMode, code: string): string {
 const uiText = {
   zh: {
     start: '开始', search: '搜索应用、文件和设置', searchShort: '搜索', pinned: '已固定', shutdown: '返回房间',
-    explorer: '文件资源管理器', browser: 'Microsoft Edge', editor: 'Visual Studio Code', cocos: 'Cocos Creator', trae: 'Trae', codex: 'Codex', robot: '陪护机 P-9', mines: '扫雷', music: '音乐', web: 'Microsoft Edge',
+    explorer: '文件资源管理器', browser: 'Microsoft Edge', editor: 'Visual Studio Code', terminal: 'Windows PowerShell', cocos: 'Cocos Creator', trae: 'Trae', codex: 'Codex', robot: '陪护机 P-9', mines: '扫雷', music: '音乐', web: 'Microsoft Edge',
     pc: '此电脑', recycle: '回收站', appMissing: '3088 年只剩图标，程序本体已经丢失。', openRobotChat: '和 P-9 说话',
     address: '地址', run: '运行', clear: '清空', preview: '预览', source: '代码',
     htmlMode: '网页', robotMode: '机器人', output: '输出',
@@ -187,7 +188,9 @@ const uiText = {
     contextUndo: '撤销', contextCopy: '复制', contextPaste: '粘贴', contextSelectAll: '全选', refreshed: '桌面已刷新。',
     quick: '快速设置', notice: '通知', wifi: '网络', volume: '音量', brightness: '亮度',
     airplane: '飞行模式', powerSave: '节电模式', bluetooth: '蓝牙', project: '投影', allSettings: '所有设置',
-    folderHome: '主页', folderMusic: '音乐', folderArchive: '档案', folderLog: '日志', folderTools: '工具', folderRecycle: '回收站',
+    folderHome: '主页', folderMusic: '音乐', folderPhotos: '图集', folderArchive: '档案', folderLog: '日志', folderTools: '工具', folderRecycle: '回收站',
+    photoName: '合照_01.png', photoSize: '1.1 MB · 1024 × 920', photoAlt: '桌上的那张合照',
+    photoDownload: '下载原图',
     emptyRecycle: '回收站是空的。3088 年没有东西可扔。', noNotice: '没有新通知。船还没来。',
     webNote: '如果站点禁止被嵌入，这里会显示空白；那是站点本身的限制，不是房间断网。',
     pcNoApp: '这台机器上没有这个程序。',
@@ -200,7 +203,7 @@ const uiText = {
   },
   en: {
     start: 'Start', search: 'Search apps, files and settings', searchShort: 'Search', pinned: 'Pinned', shutdown: 'Back to room',
-    explorer: 'File Explorer', browser: 'Microsoft Edge', editor: 'Visual Studio Code', cocos: 'Cocos Creator', trae: 'Trae', codex: 'Codex', robot: 'P-9 Companion', mines: 'Minesweeper', music: 'Music', web: 'Microsoft Edge',
+    explorer: 'File Explorer', browser: 'Microsoft Edge', editor: 'Visual Studio Code', terminal: 'Windows PowerShell', cocos: 'Cocos Creator', trae: 'Trae', codex: 'Codex', robot: 'P-9 Companion', mines: 'Minesweeper', music: 'Music', web: 'Microsoft Edge',
     pc: 'This PC', recycle: 'Recycle Bin', appMissing: 'Only the icon survived in 3088. The program itself is gone.', openRobotChat: 'Talk to P-9',
     address: 'Address', run: 'Run', clear: 'Clear', preview: 'Preview', source: 'Code',
     htmlMode: 'Web', robotMode: 'Robot', output: 'Output',
@@ -220,7 +223,9 @@ const uiText = {
     contextUndo: 'Undo', contextCopy: 'Copy', contextPaste: 'Paste', contextSelectAll: 'Select all', refreshed: 'Desktop refreshed.',
     quick: 'Quick settings', notice: 'Notifications', wifi: 'Network', volume: 'Volume', brightness: 'Brightness',
     airplane: 'Airplane mode', powerSave: 'Power saver', bluetooth: 'Bluetooth', project: 'Cast', allSettings: 'All settings',
-    folderHome: 'Home', folderMusic: 'Music', folderArchive: 'Archive', folderLog: 'Log', folderTools: 'Tools', folderRecycle: 'Recycle Bin',
+    folderHome: 'Home', folderMusic: 'Music', folderPhotos: 'Gallery', folderArchive: 'Archive', folderLog: 'Log', folderTools: 'Tools', folderRecycle: 'Recycle Bin',
+    photoName: 'group_01.png', photoSize: '1.1 MB · 1024 × 920', photoAlt: 'The photograph on the desk',
+    photoDownload: 'Download original',
     emptyRecycle: 'The recycle bin is empty. There is nothing to throw away in 3088.', noNotice: 'No new notifications. The boat has not come yet.',
     webNote: 'If the site refuses to be embedded, this frame stays blank. That is the site’s rule, not the room’s network.',
     pcNoApp: 'There is no such program on this machine.',
@@ -386,6 +391,16 @@ function AppGlyph({ name }: { name: GlyphName }) {
         <path d="M27 10 21 38" stroke="#9fe0ff" strokeWidth="2.5" strokeLinecap="round" />
       </>
     ),
+    terminal: (
+      <>
+        <rect x="5" y="10" width="38" height="28" rx="4" fill="#0a1c30" />
+        <path d="M5 14a4 4 0 0 1 4-4h30a4 4 0 0 1 4 4v3H5z" fill="#21486d" />
+        <circle cx="11" cy="14" r="1.4" fill="#8fd4ee" />
+        <circle cx="16" cy="14" r="1.4" fill="#8fd4ee" />
+        <path d="M12 23l6 4-6 4" stroke="#7fe3c0" strokeWidth="2.8" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M22 32h11" stroke="#d9ecf7" strokeWidth="2.6" strokeLinecap="round" />
+      </>
+    ),
     cocos: (
       <>
         <path d="M35 14a13 13 0 1 0 0 20" stroke="#fff" strokeWidth="5" fill="none" strokeLinecap="round" />
@@ -532,6 +547,7 @@ export default function RoomDesktop({
     h: number;
   } | null>(null);
   const gutterRef = useRef<HTMLDivElement | null>(null);
+  const psInputRef = useRef<HTMLInputElement | null>(null);
   const [terminalInput, setTerminalInput] = useState('');
   const [terminalLines, setTerminalLines] = useState<OutputLine[]>([]);
   const [termCwd, setTermCwd] = useState('/home/luma');
@@ -1220,7 +1236,7 @@ export default function RoomDesktop({
   const executeCommand = (raw: string) => {
     const command = raw.trim();
     if (!command) return;
-    const promptLine: OutputLine = { text: `${promptPath(termCwd)} > ${command}`, tone: 'accent' };
+    const promptLine: OutputLine = { text: `PS ${promptPath(termCwd)}> ${command}`, tone: 'accent' };
     // 编辑器自己的入口：run 交给上面的预览 / 脚本执行 / 源码保存
     if (command === 'run') {
       runCurrent();
@@ -1370,45 +1386,6 @@ export default function RoomDesktop({
           </div>
           )}
 
-          <div className="vscode-panel">
-            <div className="vscode-panel-tabs">
-              <button type="button">PROBLEMS</button>
-              <button type="button">OUTPUT</button>
-              <button type="button" className="on">TERMINAL</button>
-            </div>
-            <div className="vscode-terminal-body">
-              <div className="vscode-term-scroll" ref={termScrollRef}>
-                {terminalLines.length === 0 ? (
-                  <p className="vscode-term-line dim">Sector07-OS 3.088 · 输入 help 查看命令</p>
-                ) : (
-                  terminalLines.map((line, index) => (
-                    <p key={index} className={`vscode-term-line ${line.tone ?? 'plain'}`}>{line.text}</p>
-                  ))
-                )}
-              </div>
-              <label className="vscode-terminal-input">
-                <span>{promptPath(termCwd)} &gt;</span>
-                <input
-                  value={terminalInput}
-                  onChange={(event) => setTerminalInput(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') runTerminal();
-                    else if (event.key === 'ArrowUp') { event.preventDefault(); browseHistory(1); }
-                    else if (event.key === 'ArrowDown') { event.preventDefault(); browseHistory(-1); }
-                    else if (event.key === 'Tab') {
-                      event.preventDefault();
-                      const next = completeTerminal(terminalInput, termContext());
-                      if (next) setTerminalInput(next);
-                    }
-                  }}
-                  placeholder="help"
-                  aria-label="terminal"
-                  spellCheck={false}
-                  autoComplete="off"
-                />
-              </label>
-            </div>
-          </div>
         </div>
       </div>
       <div className="vscode-status">
@@ -1422,6 +1399,53 @@ export default function RoomDesktop({
       </div>
     </div>
   );
+
+  /** 终端是桌面上的独立应用，不再塞在 vscode 的面板里 */
+  const terminalBody = (
+    <div className="ps-shell">
+      <div className="ps-bar">
+        <span className="ps-bar-icon">PS</span>
+        <span>Windows PowerShell</span>
+        <span className="ps-bar-hint">{locale === 'zh' ? '本地会话' : 'Local session'}</span>
+      </div>
+      <div className="ps-scroll" ref={termScrollRef} onClick={() => psInputRef.current?.focus()}>
+        <p className="ps-line dim">Windows PowerShell 5.1 · Sector07 build 3088</p>
+        <p className="ps-line dim">{locale === 'zh'
+          ? '输入 Get-Help 查看命令。↑ ↓ 翻历史，Tab 补全。'
+          : 'Type Get-Help for commands. Use Up/Down for history, Tab to complete.'}</p>
+        {terminalLines.map((line, index) => (
+          <p key={index} className={`ps-line ${line.tone ?? 'plain'}`}>{line.text}</p>
+        ))}
+      </div>
+      <label className="ps-input">
+        <span>PS {promptPath(termCwd)}&gt;</span>
+        <input
+          ref={psInputRef}
+          value={terminalInput}
+          onChange={(event) => setTerminalInput(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') runTerminal();
+            else if (event.key === 'ArrowUp') { event.preventDefault(); browseHistory(1); }
+            else if (event.key === 'ArrowDown') { event.preventDefault(); browseHistory(-1); }
+            else if (event.key === 'Tab') {
+              event.preventDefault();
+              const next = completeTerminal(terminalInput, termContext());
+              if (next) setTerminalInput(next);
+            }
+          }}
+          placeholder={locale === 'zh' ? '输入命令' : 'Type a command'}
+          aria-label="terminal"
+          spellCheck={false}
+          autoComplete="off"
+        />
+      </label>
+    </div>
+  );
+
+  // 切到终端窗口时把光标放回输入框，像真的控制台一样直接就能敲
+  useEffect(() => {
+    if (openWindows.terminal && !minimized.terminal && focused === 'terminal') psInputRef.current?.focus();
+  }, [openWindows.terminal, minimized.terminal, focused]);
 
   const minesBody = (
     <div className="win-mines">
@@ -1571,7 +1595,7 @@ export default function RoomDesktop({
   );
 
   const folderLabels: Record<ExplorerFolder, string> = {
-    home: t.folderHome, music: t.folderMusic, archive: t.folderArchive, log: t.folderLog, recycle: t.folderRecycle,
+    home: t.folderHome, music: t.folderMusic, photos: t.folderPhotos, archive: t.folderArchive, log: t.folderLog, recycle: t.folderRecycle,
   };
   const openBrowserTab = (tab: BrowserTab) => {
     setBrowserTab(tab);
@@ -1584,14 +1608,14 @@ export default function RoomDesktop({
     <div className="win-explorer">
       <aside className="win-explorer-side">
         <strong>{t.pc}</strong>
-        {(['home', 'music', 'archive', 'log', 'recycle'] as ExplorerFolder[]).map((folder) => (
+        {(['home', 'music', 'photos', 'archive', 'log', 'recycle'] as ExplorerFolder[]).map((folder) => (
           <button
             key={folder}
             type="button"
             className={explorerFolder === folder ? 'on' : ''}
             onClick={() => { drainComputer(0.02); setExplorerFolder(folder); }}
           >
-            <i className={`folder-glyph ${folder}`}>{folder === 'music' ? '♪' : folder === 'recycle' ? '▤' : folder === 'log' ? '≡' : folder === 'archive' ? '▣' : '⌂'}</i>
+            <i className={`folder-glyph ${folder}`}>{folder === 'music' ? '♪' : folder === 'photos' ? '▧' : folder === 'recycle' ? '▤' : folder === 'log' ? '≡' : folder === 'archive' ? '▣' : '⌂'}</i>
             <span>{folderLabels[folder]}</span>
           </button>
         ))}
@@ -1605,6 +1629,7 @@ export default function RoomDesktop({
           {explorerFolder === 'home' ? (
             <>
               <button type="button" onClick={() => openExplorer('music')}><i className="folder-glyph music">♪</i><span>{t.folderMusic}</span></button>
+              <button type="button" onClick={() => openExplorer('photos')}><i className="folder-glyph photos">▧</i><span>{t.folderPhotos}</span></button>
               <button type="button" onClick={() => openBrowserTab('archive')}><i className="folder-glyph archive">▣</i><span>{t.folderArchive}</span></button>
               <button type="button" onClick={() => openBrowserTab('log')}><i className="folder-glyph log">≡</i><span>{t.folderLog}</span></button>
               <button type="button" onClick={() => openBrowserTab('tools')}><i className="folder-glyph tools">✦</i><span>{t.folderTools}</span></button>
@@ -1612,6 +1637,17 @@ export default function RoomDesktop({
             </>
           ) : explorerFolder === 'music' ? (
             <button type="button" onClick={() => openApp('music')}><i className="folder-glyph music">♪</i><span>{t.folderMusic}</span></button>
+          ) : explorerFolder === 'photos' ? (
+            <div className="win-photo-folder">
+              <img className="win-photo-preview" src="/room/photo-2028-thumb.jpg" alt={t.photoAlt} />
+              <div className="win-photo-info">
+                <strong>{t.photoName}</strong>
+                <code>{t.photoSize}</code>
+              </div>
+              <div className="win-photo-actions">
+                <a className="win-photo-btn primary" href="/room/photo-2028.png" download="group_01.png">{t.photoDownload}</a>
+              </div>
+            </div>
           ) : explorerFolder === 'archive' ? (
             <button type="button" onClick={() => openBrowserTab('archive')}><i className="folder-glyph archive">▣</i><span>{t.folderArchive}</span></button>
           ) : explorerFolder === 'log' ? (
@@ -1671,6 +1707,7 @@ export default function RoomDesktop({
     explorer: t.explorer,
     browser: `${t.browser} — ${brand}`,
     editor: t.editor,
+    terminal: t.terminal,
     cocos: t.cocos,
     trae: t.trae,
     codex: t.codex,
@@ -1680,7 +1717,7 @@ export default function RoomDesktop({
     web: webTitle || t.web,
   };
   const bodies: Record<AppId, ReactNode> = {
-    explorer: explorerBody, browser: browserBody, editor: editorBody,
+    explorer: explorerBody, browser: browserBody, editor: editorBody, terminal: terminalBody,
     cocos: infoBody('cocos'), trae: infoBody('trae'), codex: infoBody('codex'), robot: infoBody('robot'),
     mines: minesBody, music: musicBody, web: webBody,
   };
@@ -1688,6 +1725,7 @@ export default function RoomDesktop({
     explorer: <AppGlyph name="explorer" />,
     browser: <AppGlyph name="browser" />,
     editor: <AppGlyph name="editor" />,
+    terminal: <AppGlyph name="terminal" />,
     cocos: <AppGlyph name="cocos" />,
     trae: <AppGlyph name="trae" />,
     codex: <AppGlyph name="codex" />,
@@ -1707,7 +1745,7 @@ export default function RoomDesktop({
         { label: t.contextView, glyph: '▣', action: () => notify(t.contextView) },
         { label: t.contextRefresh, glyph: '↻', action: () => notify(t.refreshed) },
         { label: t.contextNew, glyph: '＋', action: () => { setEditorMode('html'); openApp('editor'); } },
-        { label: t.contextTerminal, glyph: '⌘', action: () => { setEditorMode('robot'); openApp('editor'); } },
+        { label: t.contextTerminal, glyph: '⌘', action: () => openApp('terminal') },
         { label: t.contextPersonalize, glyph: '⚙', action: () => setTrayPanel('quick') },
       );
     } else if (contextMenu.kind === 'icon') {
@@ -1829,6 +1867,8 @@ export default function RoomDesktop({
         onClose();
         break;
       case 'pc.terminal':
+        // P-9 派的命令落在独立的终端窗口里，用户点开电脑就能看见
+        openApp('terminal');
         executeCommand(command.command);
         break;
       case 'pc.openTool': {

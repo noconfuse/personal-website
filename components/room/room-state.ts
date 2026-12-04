@@ -6,27 +6,13 @@
  */
 import { useSyncExternalStore } from 'react';
 import { CLUE_TEXT } from '@/lib/story-clues';
+import { roomMapText } from '@/lib/room-space';
 import { getRoomDate } from './room-date';
 import { getMusicState } from './music-player';
 import { getComputerPower } from './computer-power';
 import { canReachComputer } from './pc-link';
 import { getLayoutState, layoutDraw, versionLabel } from './room-layout';
 import type { SceneMood, SceneNodeEdit } from './scene-descriptors';
-
-/** 给 P-9 的固定空间参照：它看不见画面，只能靠这份地图判断「左边/后面/头顶」 */
-const ROOM_MAP_ZH = [
-  '屋子 x[-3.2,3.2] y[0,2.55] z[-2.6,2.6]；玩家视点固定在 (0,1.5,1.9)，默认朝 -Z。',
-  '以玩家的眼睛为准说方位：玩家「面前 / 正对着」的是 z=-2.6 那面墙（wall-back，有窗、日历、书桌、门）；玩家「身后 / 背后」的是 z=+2.6 那面墙（wall-front），画面里看不见；「左手边」是 x=-3.2（wall-left），「右手边」是 x=+3.2（wall-right，也就是 x=2.6 那侧）；头顶是 y≈2.4。',
-  '注意：id 里的 back/front 是坐标命名，和玩家的感受相反——wall-back 是玩家面前的墙，wall-front 才是玩家身后的墙。玩家说「身后的墙」一律指 wall-front，不是 wall-back，更不是右边的 x=2.6。',
-  '固定物：面前墙 z≈-2.6 有窗 x=-2.05、日历 x=-0.78、告示 x≈1.2 与 x≈1.9、封死的门 x≈2.15；书桌中心 (0,0.74,-2.2)，显示器 (0,1.07,-2.05)；P-9 自己 (-1.95,0,-1.85)；床 (-2.05,0,1.7) 在玩家左后方；收音机 (-2.78,0,-1.5)；顶灯 (0.05,2.01,0.35)。',
-].join('\n');
-
-const ROOM_MAP_EN = [
-  'Room x[-3.2,3.2] y[0,2.55] z[-2.6,2.6]; the visitor\'s eye is fixed at (0,1.5,1.9), facing -Z.',
-  'Directions from the visitor\'s eyes: "in front / facing" = the wall at z=-2.6 (wall-back, with window, calendar, desk, door); "behind" = the wall at z=+2.6 (wall-front), out of view; "on the left" = x=-3.2 (wall-left), "on the right" = x=+3.2 (wall-right, the x=2.6 side); overhead = y near 2.4.',
-  'Careful: the id suffix back/front follows coordinates, NOT the visitor\'s feelings — wall-back is the wall the visitor faces, wall-front is the wall behind them. When the visitor says "the wall behind me", that always means wall-front, never wall-back and never the right-side x=2.6 wall.',
-  'Fixed landmarks: front-facing wall z≈-2.6 has a window at x=-2.05, a calendar at x=-0.78, notices at x≈1.2 and x≈1.9, a sealed door at x≈2.15; desk center (0,0.74,-2.2), monitor (0,1.07,-2.05); P-9 at (-1.95,0,-1.85); bed (-2.05,0,1.7) behind the visitor on the left; radio (-2.78,0,-1.5); ceiling bulb (0.05,2.01,0.35).',
-].join('\n');
 
 export type LocalizedText = { zh: string; en: string };
 export type RoomLogKind = 'day' | 'boat' | 'choice' | 'power' | 'robot';
@@ -39,6 +25,14 @@ export type RoomWorld = {
   drawer: 'closed' | 'open';
   radio: 'silent' | 'tuned';
   fuse: 'missing' | 'held' | 'installed';
+  /** 配电箱总闸：跳了就是整屋没电，玩家可以自己推回去 */
+  breaker: 'on' | 'off';
+  /** 最上面那根钢梁下面的暗格：钥匙开的，里面是主人藏的家底 */
+  cache: 'sealed' | 'open';
+  /** 暗格里那包种子：还没到手 / 在口袋里 / 种进了窗台的铁罐 */
+  seed: 'none' | 'packet' | 'planted';
+  /** 种下的那天，芽按这个日子往前长 */
+  plantedDay: string;
   computerOn: boolean;
   discovered: string[];
 };
@@ -171,6 +165,10 @@ function createInitialWorld(): RoomWorld {
     drawer: 'closed',
     radio: 'silent',
     fuse: 'missing',
+    breaker: 'on',
+    cache: 'sealed',
+    seed: 'none',
+    plantedDay: '',
     // 桌上那台机器默认是开着的：屏幕亮着，读数就得说它开着。
     // 关机只在本次访问里生效，刷新回来又是一台开着的旧机器。
     computerOn: true,
@@ -248,14 +246,22 @@ function normalizeWorld(input: unknown): RoomWorld {
   const base = createInitialWorld();
   if (!input || typeof input !== 'object') return base;
   const data = input as Partial<RoomWorld>;
+  const safe = pickEnum(data.safe, ['locked', 'open'] as const, base.safe);
+  const storedKey = pickEnum(data.key, ['missing', 'held', 'used'] as const, base.key);
   return {
     door: pickEnum(data.door, ['locked', 'open'] as const, base.door),
-    safe: pickEnum(data.safe, ['locked', 'open'] as const, base.safe),
+    safe,
     safeCodeKnown: Boolean(data.safeCodeKnown),
-    key: pickEnum(data.key, ['missing', 'held', 'used'] as const, base.key),
+    // 钥匙就压在箱子最上面。老存档里箱子已经开过、钥匙却没记下来——这种只能是拿在手上，
+    // 否则门后那个暗格永远打不开，玩家也没有第二次拿钥匙的机会。
+    key: safe === 'open' && storedKey === 'missing' ? 'held' : storedKey,
     drawer: pickEnum(data.drawer, ['closed', 'open'] as const, base.drawer),
     radio: pickEnum(data.radio, ['silent', 'tuned'] as const, base.radio),
     fuse: pickEnum(data.fuse, ['missing', 'held', 'installed'] as const, base.fuse),
+    breaker: pickEnum(data.breaker, ['on', 'off'] as const, base.breaker),
+    cache: pickEnum(data.cache, ['sealed', 'open'] as const, base.cache),
+    seed: pickEnum(data.seed, ['none', 'packet', 'planted'] as const, base.seed),
+    plantedDay: typeof data.plantedDay === 'string' ? data.plantedDay : base.plantedDay,
     // 不沿用上次的开关状态：新一次访问屏幕就是亮的，账本必须跟屏幕一致
     computerOn: true,
     discovered: Array.isArray(data.discovered)
@@ -474,13 +480,18 @@ function advanceOneDay(state: RoomState, day: string): RoomState {
   return next;
 }
 
-/** 断电（≤5%）：P-9 与电脑都停机，只保留不依赖屋内电的信号通道 */
+/** 总闸跳了：整屋没电。和电量见底是两件事——电还在，只是过不来 */
+export function isBreakerOff(): boolean {
+  return snapshot.world.breaker === 'off';
+}
+
+/** 断电（≤5% 或总闸跳了）：P-9 与电脑都停机，只保留不依赖屋内电的信号通道 */
 export function canOperateRobot(): boolean {
-  return snapshot.power > POWER_CRITICAL;
+  return snapshot.power > POWER_CRITICAL && !isBreakerOff();
 }
 
 export function canUseComputer(): boolean {
-  return snapshot.power > POWER_CRITICAL;
+  return snapshot.power > POWER_CRITICAL && !isBreakerOff();
 }
 
 /** 今天还能打卡充电几次：按屋内日期算，跨天自动满额 */
@@ -577,6 +588,18 @@ export function maxLightLevel(): number {
   if (snapshot.power <= POWER_CRITICAL) return 0;
   if (snapshot.power <= POWER_LOW) return 0.3;
   return 2;
+}
+
+/** 窗台那株长到第几档：0 没种，1 出芽，2 两片叶，3 长高 */
+export function plantStage(state: RoomState = snapshot): number {
+  if (state.world.seed !== 'planted' || !state.world.plantedDay) return 0;
+  const planted = state.world.plantedDay.split('-').map(Number);
+  const today = getRoomDate().key.split('-').map(Number);
+  if (planted.length !== 3 || today.length !== 3) return 1;
+  const from = Date.UTC(planted[0], planted[1] - 1, planted[2]);
+  const now = Date.UTC(today[0], today[1] - 1, today[2]);
+  const days = Math.round((now - from) / 86400000);
+  return 1 + Math.max(0, Math.min(2, days));
 }
 
 export function isLowPower(): boolean {
@@ -698,7 +721,7 @@ export function applyBoatChoice(choice: BoatChoice): void {
       pendingDay,
       'choice',
       { zh: '给 P-9 充电', en: 'Charged P-9' },
-      { zh: '电池接上了陪护机的胸腔接口。电量 +18%。主人少喝一口，机器多亮一会儿。', en: 'The cell went into P-9’s chest port. Power +18%. The master drinks less; the machine stays awake longer.' },
+      { zh: '多出来的电全给了 P-9 那一路。电量 +18%。主人少喝一口，机器多亮一会儿。', en: 'The extra charge went to P-9’s line. Power +18%. The master drinks less; the machine stays awake longer.' },
     ));
   }
   commit(next);
@@ -795,7 +818,7 @@ export function getRoomContext(locale: 'zh' | 'en'): RoomContext {
     sceneVersion: active ? versionLabel(layout, active) : undefined,
     sceneVersionCount: layout.versions.length,
     sceneReverted: Boolean(active && layout.versions[0] && active.id !== layout.versions[0].id),
-    sceneMap: locale === 'zh' ? ROOM_MAP_ZH : ROOM_MAP_EN,
+    sceneMap: roomMapText(locale),
     sceneObjects: active?.objects.slice(0, 20).map((item) => ({
       id: item.id,
       kind: item.kind,

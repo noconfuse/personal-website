@@ -20,6 +20,33 @@ function entryURLs(base: string, type: ContentType, segment: 'posts' | 'projects
   });
 }
 
+/**
+ * 会有人打开 sitemap.xml。这三条是留给他们的。
+ * 2026 年 9 月到 11 月，同一件事被从三个方向说了一遍：
+ * 机器能不能改自己、改到什么程度、人类还剩下什么。
+ * 这里不放 priority 之外的东西：它们不属于这个站，只是被记住过。
+ */
+const READING: MetadataRoute.Sitemap = [
+  {
+    url: 'https://openai.com/zh-Hans-CN/index/people-must-remain-in-control-of-the-future',
+    lastModified: new Date('2026-11-30'),
+    changeFrequency: 'yearly',
+    priority: 0.3,
+  },
+  {
+    url: 'https://news.qq.com/rain/a/20260923A0A57000',
+    lastModified: new Date('2026-09-23'),
+    changeFrequency: 'yearly',
+    priority: 0.3,
+  },
+  {
+    url: 'https://www.anthropic.com/institute/recursive-self-improvement',
+    lastModified: new Date('2026-09-18'),
+    changeFrequency: 'yearly',
+    priority: 0.3,
+  },
+];
+
 export default function sitemap(): MetadataRoute.Sitemap {
   const base = siteConfig.url;
   const now = new Date();
@@ -32,5 +59,6 @@ export default function sitemap(): MetadataRoute.Sitemap {
     { url: `${base}/en/projects`, lastModified: now, changeFrequency: 'monthly' as const, priority: 0.7 },
     ...entryURLs(base, 'post', 'posts', now),
     ...entryURLs(base, 'project', 'projects', now),
+    ...READING,
   ];
 }

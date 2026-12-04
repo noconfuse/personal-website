@@ -12,7 +12,7 @@ import type { Locale } from '@/config/site';
 import { ROOM_COPY, type HotspotId } from './copy';
 import { buildRoomCanvases } from './textures';
 import { buildRoom, CAMERA_POS, isDancePattern, isFaceKind, type RoomScene } from './build';
-import { createAudioEngine, type AudioEngine } from './audio';
+import { createAudioEngine, type AudioEngine, type RadioStation } from './audio';
 import { speakText, stopSpeech } from '@/lib/client-tts';
 import type { RoomCommand, PcCommand } from '@/lib/room-bus';
 import { isPcCommand } from '@/lib/room-bus';
@@ -21,6 +21,7 @@ import { CLUE_BY_HOTSPOT } from '@/lib/story-clues';
 import { parseArticle } from './article';
 import ArticleBlocks from './ArticleBlocks';
 import RoomDesktop from './RoomDesktop';
+import BoxContents, { Seeds, Water } from './BoxContents';
 import { disposeMusic, getMusicState, loadTracks, next as nextMusic, pause as pauseMusic, play as playMusic, prev as prevMusic, setMusicSink, setVolume as setMusicVolume, useMusicPlaying, useMusicTitle } from './music-player';
 import { attachListener, bindMusicSource, disposeSpatialAudio, resumeAudio, setAudioMuted } from './spatial-audio';
 import { canReachComputer, initPcLink } from './pc-link';
@@ -36,6 +37,7 @@ import {
   initRoomState,
   markDiscovered,
   maxLightLevel,
+  plantStage,
   recordRoomEvent,
   recordWork,
   setLightLevel,
@@ -46,6 +48,7 @@ import {
   useRoomState,
   getRoomState,
 } from './room-state';
+import { getRoomDate } from './room-date';
 import { chargeByFollowing } from '@/lib/room-signal';
 import { roomBeaconLink, syncRoomBeacon } from '@/lib/room-beacon';
 import { runSceneCode } from './scene-runtime';
@@ -125,14 +128,16 @@ export default function RoomExperience({
   const [boxUnlocked, setBoxUnlocked] = useState(false);
   const [boxError, setBoxError] = useState(false);
   const [boxShake, setBoxShake] = useState(false);
+  /** 箱子打开后铺在屏幕上的东西 */
+  const [boxLoot, setBoxLoot] = useState(false);
   const [postIndex, setPostIndex] = useState<number | null>(null);
   /** 陪护机主动搭话：不用点它，也会隔一会儿说一句 */
   const [robotLine, setRobotLine] = useState<string | null>(null);
   /** 陪护机开关：默认关，不主动说话也不发声 */
   const [robotOn, setRobotOn] = useState(false);
   const [askRobotOn, setAskRobotOn] = useState(false);
-  /** 配电箱发出信号后的回执 */
-  const [signalNote, setSignalNote] = useState<string | null>(null);
+  /** 坐标刚复制完的那一下：只在按钮自己身上回执，不再多弹一行字 */
+  const [beaconCopied, setBeaconCopied] = useState(false);
   /** P-9 改完屋子后的一句回执 */
   const [sceneNotice, setSceneNotice] = useState<string | null>(null);
   const [sceneHistoryOpen, setSceneHistoryOpen] = useState(false);
@@ -158,8 +163,28 @@ export default function RoomExperience({
   const viewRef = useRef({ yaw: 0, pitch: -0.04, targetYaw: 0, targetPitch: -0.04 });
   const pickRef = useRef<(() => HotspotId | null) | null>(null);
   const controlRef = useRef<RoomScene['control'] | null>(null);
+  // 收音机频段：每次进屋从 87.3 开始，不做持久化——它是随时能拧的东西
+  const [radioStation, setRadioStation] = useState<RadioStation>(0);
+  // 旋钮的累计角度，每换一台拧一格，让旋转有连续方向感
+  const [radioDial, setRadioDial] = useState(0);
+  // 收音机自己的开关：它自己会走过去关掉，那个声音却不归它管
+  const [radioPowered, setRadioPowered] = useState(true);
+  const [radioReturn, setRadioReturn] = useState(false);
+  // 是它自己关的，还是你伸手关的——面板上那句提示不一样
+  const [radioAutoOff, setRadioAutoOff] = useState(false);
+  const radioAutoOffRef = useRef(false);
+  /** 在这台上通过电就算接上了：之后关掉喇叭也断不掉，闸照样要跳 */
+  const recursionArmedRef = useRef(false);
+  const radioReturnRef = useRef(0);
+  // 打开面板的那一刻要读最新值，但不该因为跳闸而重跑这个 effect
+  const breakerOffRef = useRef(false);
 
   const roomState = useRoomState();
+  // 总闸跳了：电还在账上，只是过不来。灯、电脑、P-9 一起停
+  const breakerOff = roomState.world.breaker === 'off';
+  useEffect(() => {
+    breakerOffRef.current = breakerOff;
+  }, [breakerOff]);
   const chargesLeft = followChargesLeft(roomState);
   const chargesUsed = MAX_FOLLOW_CHARGES - chargesLeft;
   const musicPlaying = useMusicPlaying();
@@ -169,6 +194,13 @@ export default function RoomExperience({
   const inside = phase === 'inside';
   const visible = phase !== 'left';
   const total = Object.keys(copy.labels).length;
+  // 在身上、还没用掉的东西：都摆在顶部，省得玩家忘了自己拿着什么
+  const carried = [
+    roomState.world.key === 'held' ? { id: 'key', label: copy.hud.items.key, use: copy.hud.uses.key } : null,
+    roomState.world.fuse === 'held' ? { id: 'fuse', label: copy.hud.items.fuse, use: copy.hud.uses.fuse } : null,
+    roomState.world.seed === 'packet' ? { id: 'seed', label: copy.hud.items.seed, use: copy.hud.uses.seed } : null,
+  ].filter((item): item is { id: string; label: string; use: string } => item !== null);
+
   const otherHref = locale === 'en' ? '/' : '/en';
 
   useEffect(() => setMounted(true), []);
@@ -188,6 +220,11 @@ export default function RoomExperience({
       window.clearInterval(powerTimer);
     };
   }, []);
+
+  // 保险箱是一次性解锁：账本里记着 open，下次进屋箱子就该已经开着
+  useEffect(() => {
+    setBoxUnlocked(roomState.world.safe === 'open');
+  }, [roomState.world.safe]);
 
   useEffect(() => {
     phaseRef.current = phase;
@@ -516,6 +553,7 @@ export default function RoomExperience({
 
   const closePanel = useCallback(() => {
     if (openRef.current) audioRef.current?.close();
+    audioRef.current?.radioOff();
     openRef.current = null;
     setOpen(null);
     // 电脑关了，还没领走的指令就别留着，免得下次开电脑时突然自己动起来
@@ -622,7 +660,19 @@ export default function RoomExperience({
   useEffect(() => {
     if (!open) return;
     audioRef.current?.open();
-    if (open === 'radio') audioRef.current?.radio();
+    if (open === 'radio') {
+      // 每次打开都是刚把它拧开的样子：开关回位，残留声清掉。
+      // 但总闸跳着的时候它根本没电，别替玩家把它拧开
+      const powered = !breakerOffRef.current;
+      setRadioPowered(powered);
+      setRadioReturn(false);
+      setRadioAutoOff(false);
+      // 重新拧开就是新的一次：上一回的跳闸不该把这一回也堵住
+      radioAutoOffRef.current = false;
+      recursionArmedRef.current = false;
+      if (radioReturnRef.current) { window.clearTimeout(radioReturnRef.current); radioReturnRef.current = 0; }
+      if (powered) audioRef.current?.radio(radioStation, locale);
+    }
     if (open === 'tv') audioRef.current?.tv();
     setFound((prev) => (prev.indexOf(open) >= 0 ? prev : prev.concat(open)));
     setBoxError(false);
@@ -639,10 +689,58 @@ export default function RoomExperience({
     });
   }, [open]);
 
+  // 104.7：那个东西在抽电。灯闪两下，总闸自己顶下来——不是你关的，是保护跳了
+  useEffect(() => {
+    if (open !== 'radio' || radioStation !== 1) {
+      recursionArmedRef.current = false;
+      return;
+    }
+    if (breakerOff) return;
+    // 只要在这台上通过电，它就已经接上了。你伸手关掉的只是喇叭
+    if (radioPowered) recursionArmedRef.current = true;
+    if (!recursionArmedRef.current || radioAutoOffRef.current) return;
+
+    // 还开着：听几秒，先让顶灯抖，再让闸顶下来
+    // 已经关了：不等了——线还连着，撑不了多久。灯不用再抖，断电那下自己会闪
+    const stillOn = radioPowered;
+    const surge = stillOn ? window.setTimeout(() => roomRef.current?.control.room.flicker(), 6800) : 0;
+    const trip = window.setTimeout(() => {
+      radioAutoOffRef.current = true;
+      recursionArmedRef.current = false;
+      audioRef.current?.breaker();
+      // 机器已经关掉的就别再关一次：只剩闸自己落下的声音
+      if (stillOn) {
+        audioRef.current?.powerOff();
+        setRadioPowered(false);
+      }
+      setRadioAutoOff(true);
+      setRadioReturn(false);
+      if (radioReturnRef.current) window.clearTimeout(radioReturnRef.current);
+      radioReturnRef.current = window.setTimeout(() => setRadioReturn(true), 1500);
+      // 只掉一点：跳闸不是把屋子耗干，是过流保护
+      consumePower(1);
+      setWorldState({ breaker: 'off' });
+      recordRoomEvent('system', 'breaker', {
+        zh: stillOn ? '灯闪了两下，总闸自己跳了。' : '收音机已经关了，灯还是闪了两下——总闸照样跳了。',
+        en: stillOn
+          ? 'The lights blinked twice and the main breaker tripped on its own.'
+          : 'The radio was already off. The lights blinked twice anyway — the main still tripped.',
+      });
+      roomRef.current?.control.breaker.pulse();
+    }, stillOn ? 8800 : 2800);
+    return () => { window.clearTimeout(surge); window.clearTimeout(trip); };
+  }, [open, radioPowered, radioStation, breakerOff]);
+
   // 箱盖开合要跟着解锁状态走，场景重建后也要补上
   useEffect(() => {
     roomRef.current?.setBoxOpen(boxUnlocked);
   }, [boxUnlocked, phase]);
+
+  // 暗格盖板、窗台那株：都按存档补回原样，别让它们随刷新回到最初
+  useEffect(() => {
+    roomRef.current?.setCacheOpen(roomState.world.cache === 'open');
+    roomRef.current?.setPlantStage(plantStage(roomState));
+  }, [roomState.world.cache, roomState.world.seed, roomState.world.plantedDay, roomState.lastDay, phase]);
 
   // 机器人身上的胸口核心就是开关指示灯
   useEffect(() => {
@@ -654,9 +752,10 @@ export default function RoomExperience({
     setRobotOnline(robotOn);
   }, [robotOn]);
 
-  // 电量见底：顶灯灭、机器人停机、电脑退出桌面；环境光（窗缝的海光）留着，看得见屋子
+  // 断电：电量见底，或者总闸跳了。顶灯灭、机器人停机、电脑退出桌面；
+  // 环境光（窗缝的海光）留着，看得见屋子，也看得见配电箱在哪
   useEffect(() => {
-    const blackout = roomState.power <= POWER_CRITICAL;
+    const blackout = roomState.power <= POWER_CRITICAL || breakerOff;
     const wasBlackout = wasBlackoutRef.current;
     wasBlackoutRef.current = blackout;
 
@@ -680,7 +779,7 @@ export default function RoomExperience({
       stopSpeech();
     }
     if (openRef.current === 'computer') closePanel();
-  }, [roomState.power, roomState.lightLevel, robotOn, closePanel]);
+  }, [roomState.power, roomState.lightLevel, robotOn, closePanel, breakerOff]);
 
   // 放歌掉的是电脑自己的电芯，不是屋里的电
   useEffect(() => {
@@ -689,17 +788,17 @@ export default function RoomExperience({
     return () => window.clearInterval(timer);
   }, [musicPlaying]);
 
-  // 屋里还有电时，电脑插在墙上慢慢回一点；屋里断电就靠它自己那块电芯
+  // 屋里还有电时，电脑插在墙上慢慢回一点；屋里断电（没电或总闸跳了）就靠它自己那块电芯
   useEffect(() => {
-    if (roomState.power <= POWER_CRITICAL) return;
+    if (roomState.power <= POWER_CRITICAL || breakerOff) return;
     const timer = window.setInterval(() => trickleComputer(1), 60000);
     return () => window.clearInterval(timer);
-  }, [roomState.power]);
+  }, [roomState.power, breakerOff]);
 
   // 断电就唱不动了：声音停下，但曲目还留在那儿，等来电
   useEffect(() => {
-    if (musicPlaying && roomState.power <= POWER_CRITICAL) pauseMusic();
-  }, [roomState.power, musicPlaying]);
+    if (musicPlaying && (roomState.power <= POWER_CRITICAL || breakerOff)) pauseMusic();
+  }, [roomState.power, musicPlaying, breakerOff]);
 
   // 离开房间：音频图和播放器一起收掉
   useEffect(() => () => {
@@ -749,12 +848,18 @@ export default function RoomExperience({
       setCode('');
       setBoxError(false);
       setBoxUnlocked(true);
-      setWorldState({ safe: 'open' });
+      // 箱子里那串钥匙从这一刻就在手上；已经用来开过暗格的就别再标回 held
+      setWorldState({ safe: 'open', key: roomState.world.key === 'used' ? 'used' : 'held' });
       markDiscovered('safe.open', { zh: '保险箱打开了。', en: 'The safe is open.' });
       markDiscovered('clue:identity');
       markDiscovered('clue:ration');
       recordRoomEvent('interact', 'safe', { zh: '保险箱密码对了。', en: 'The safe code worked.' });
-      audioRef.current?.unlock();
+      // 锁扣、铰链、盖子落定：先响，再让盖子转上来
+      audioRef.current?.boxOpen();
+      window.setTimeout(() => {
+        closePanel();
+        setBoxLoot(true);
+      }, 720);
     } else {
       setCode('');
       setBoxError(true);
@@ -763,7 +868,34 @@ export default function RoomExperience({
       audioRef.current?.error();
       window.setTimeout(() => setBoxShake(false), 460);
     }
-  }, [code]);
+  }, [code, closePanel, roomState.world.key]);
+
+  /** 门后暗格：钥匙在手上才撬得开 */
+  const openCache = useCallback(() => {
+    if (roomState.world.cache === 'open') return;
+    if (roomState.world.safe !== 'open' || roomState.world.key !== 'held') return;
+    // 家底到手：种子进外套口袋，水留在缝里
+    setWorldState({ cache: 'open', key: 'used', seed: 'packet' });
+    roomRef.current?.setCacheOpen(true);
+    audioRef.current?.boxOpen();
+    markDiscovered('cache.open', { zh: '门后的暗格撬开了。', en: 'The hidden compartment is open.' });
+    recordRoomEvent('interact', 'cache', {
+      zh: '用钥匙撬开了门后的暗格。',
+      en: 'Pried open the compartment behind the door with the key.',
+    });
+  }, [roomState.world.cache, roomState.world.safe, roomState.world.key]);
+
+  /** 种子按进窗台的铁罐 */
+  const plantSeed = useCallback(() => {
+    if (roomState.world.seed !== 'packet') return;
+    setWorldState({ seed: 'planted', plantedDay: getRoomDate().key });
+    roomRef.current?.setPlantStage(1);
+    markDiscovered('seed.planted', { zh: '把种子种进了窗台。', en: 'Pressed the seeds into the can.' });
+    recordRoomEvent('interact', 'sill', {
+      zh: '把种子种进了窗台的铁罐。',
+      en: 'Planted the seeds in the tin can on the windowsill.',
+    });
+  }, [roomState.world.seed]);
 
   // 密码键盘也接受实体键盘输入
   useEffect(() => {
@@ -809,11 +941,16 @@ export default function RoomExperience({
     controlRef.current = room.control;
     // 场景刚建好时把当前电力状态补上，否则首次挂载/重建后灯和屏幕会停在「有电」的样子
     const current = getRoomState();
-    const initialBlackout = current.power <= POWER_CRITICAL;
+    const initialBlackout = current.power <= POWER_CRITICAL || current.world.breaker === 'off';
     room.control.room.light(initialBlackout ? 0 : current.lightLevel);
     room.setBlackout(initialBlackout);
     room.setComputerOn(computerOnRef.current);
     room.setRobotPowered(robotOnRef.current);
+    // 保险箱开过一次就一直是开着的：不补这一下，场景重建后盖子会回到合上的样子
+    room.setBoxOpen(current.world.safe === 'open');
+    // 暗格和窗台那株同理
+    room.setCacheOpen(current.world.cache === 'open');
+    room.setPlantStage(plantStage(current));
     // 上次保存的改造在场景建好时立刻贴回去，刷新后不会丢
     const activeLayout = getActiveLayout();
     if (activeLayout) room.custom.apply(activeLayout);
@@ -999,6 +1136,12 @@ export default function RoomExperience({
         // 断电时点电脑不开桌面，左下角的断电提示已经说明原因和出口
         return;
       }
+      if (id === 'box' && boxUnlocked) {
+        // 箱子已经开了：直接把它里面的东西铺出来，不再走密码面板
+        audioRef.current?.boxOpen();
+        setBoxLoot(true);
+        return;
+      }
       if (id) {
         openRef.current = id;
         setOpen(id);
@@ -1029,7 +1172,7 @@ export default function RoomExperience({
       canvas.removeEventListener('pointercancel', onCancel);
       window.removeEventListener('keydown', onKey);
     };
-  }, [mounted, inside, closePanel, toggleRobot, applyComputerPower]);
+  }, [mounted, inside, closePanel, toggleRobot, applyComputerPower, boxUnlocked]);
 
   if (!mounted) return null;
 
@@ -1065,7 +1208,8 @@ export default function RoomExperience({
 
   const renderPanel = (id: HotspotId) => {
     switch (id) {
-      case 'robot':
+      case 'robot': {
+        const powered = !breakerOff && roomState.power > POWER_CRITICAL;
         return (
           <>
             <h2>{panels.robot.heading}</h2>
@@ -1079,8 +1223,8 @@ export default function RoomExperience({
                 <dd>{panels.robot.maker}</dd>
               </div>
             </dl>
-            <p className="room-panel-lead">{roomState.power <= POWER_CRITICAL ? panels.robot.deadBody : panels.robot.body}</p>
-            {roomState.power > POWER_CRITICAL && robotOn ? (
+            <p className="room-panel-lead">{powered ? panels.robot.body : panels.robot.deadBody}</p>
+            {powered && robotOn ? (
               <div className="room-actions">
                 <button className="room-btn primary" type="button" onClick={talkToRobot}>{panels.robot.talk} ↗</button>
               </div>
@@ -1091,16 +1235,103 @@ export default function RoomExperience({
             )}
           </>
         );
-      case 'radio':
+      }
+      case 'radio': {
+        const stationInfo = panels.radio.stations[radioStation];
         return (
           <>
             <h2>{panels.radio.heading}</h2>
-            <p className="room-panel-lead">{panels.radio.body}</p>
+            <p className="room-panel-lead">{breakerOff ? panels.radio.noPower : panels.radio.body}</p>
+            <div className="room-radio-set">
+              <div className={`room-radio-cabinet${radioPowered ? '' : ' is-off'}`}>
+                <div className="room-radio-screen">
+                  {radioPowered ? (
+                    <>
+                      <span className="room-radio-freq">{stationInfo.freq}</span>
+                      <span className="room-radio-unit">MHz</span>
+                      <span className="room-radio-band">{locale === 'zh' ? '调频' : 'FM'}</span>
+                    </>
+                  ) : (
+                    <span className="room-radio-freq is-dead">--.-</span>
+                  )}
+                </div>
+                <div className="room-radio-scale" aria-hidden="true">
+                  {panels.radio.stations.map((info, i) => (
+                    <span key={info.freq} className={`room-radio-tick${radioPowered && radioStation === i ? ' on' : ''}`}>
+                      <i />
+                      <em>{info.freq}</em>
+                    </span>
+                  ))}
+                </div>
+                <div className="room-radio-lower">
+                  <div className="room-radio-speaker" aria-hidden="true">
+                    {Array.from({ length: 24 }).map((_, i) => <i key={i} />)}
+                  </div>
+                  <button
+                    type="button"
+                    className={`room-radio-switch${radioPowered ? ' on' : ''}`}
+                    role="switch"
+                    aria-checked={radioPowered}
+                    aria-label={locale === 'zh' ? '收音机开关' : 'Radio power switch'}
+                    disabled={breakerOff}
+                    onClick={() => {
+                      if (breakerOff) return;
+                      if (radioPowered) {
+                        audioRef.current?.powerOff();
+                        setRadioPowered(false);
+                        setRadioReturn(false);
+                        window.setTimeout(() => setRadioReturn(true), 1500);
+                      } else {
+                        setRadioPowered(true);
+                        setRadioReturn(false);
+                        audioRef.current?.radio(radioStation, locale);
+                      }
+                    }}
+                  >
+                    <span className="room-radio-switch-track" aria-hidden="true"><i /></span>
+                    <em>POWER</em>
+                  </button>
+                  <button
+                    type="button"
+                    className="room-radio-knob"
+                    disabled={!radioPowered}
+                    aria-label={locale === 'zh' ? '拧动旋钮换台' : 'Turn the dial to change station'}
+                    onClick={() => {
+                      const next = (((radioStation + 1) % 3) as RadioStation);
+                      setRadioStation(next);
+                      setRadioDial((d) => d + 1);
+                      audioRef.current?.radio(next, locale);
+                    }}
+                  >
+                    <span className="room-radio-knob-face" style={{ transform: `rotate(${radioDial * 50}deg)` }}>
+                      <span className="room-radio-knob-mark" />
+                    </span>
+                  </button>
+                </div>
+                <p className="room-radio-tip">
+                  {breakerOff
+                    ? radioAutoOff
+                      ? (locale === 'zh' ? '灯闪了两下，闸自己跳了。配电箱在马桶旁边。' : 'The lights blinked twice and the breaker went. The panel is beside the toilet.')
+                      : (locale === 'zh' ? '闸是断的。' : 'The main is down.')
+                    : radioPowered
+                      ? (locale === 'zh' ? '点旋钮，拧到下一个台' : 'Tap the dial to turn to the next station')
+                      : (locale === 'zh' ? '开关拨回去了。' : 'The switch is back down.')}
+                </p>
+              </div>
+              {radioPowered ? <p className="room-radio-now">{stationInfo.label}</p> : null}
+            </div>
             <ul className="room-signal">
-              {panels.radio.signal.map((line) => <li key={line}>{line}</li>)}
+              <li>
+                {radioPowered
+                  ? panels.radio.signal[radioStation === 0 ? 2 : radioStation === 1 ? 1 : 0]
+                  : radioReturn
+                    ? (locale === 'zh' ? '「……还在……」' : '"…still…"')
+                    : '\u00A0'}
+              </li>
             </ul>
           </>
         );
+      }
       case 'tv':
         return (
           <>
@@ -1126,6 +1357,14 @@ export default function RoomExperience({
         );
       case 'poster':
         return paperImages.poster ? <img className="room-focus-paper" src={paperImages.poster} alt={copy.labels.poster} /> : null;
+      case 'photo':
+        return (
+          <>
+            <h2>{panels.photo.heading}</h2>
+            <img className="room-focus-photo" src="/room/photo-2028-thumb.jpg" alt={copy.labels.photo} />
+            <p className="room-panel-lead">{panels.photo.body}</p>
+          </>
+        );
       case 'notice':
         return paperImages.notice ? <img className="room-focus-paper" src={paperImages.notice} alt={copy.labels.notice} /> : null;
       case 'calendar':
@@ -1223,38 +1462,6 @@ export default function RoomExperience({
           </>
         );
       case 'box': {
-        if (boxUnlocked) {
-          return (
-            <>
-              <h2>{panels.box.unlockedTitle}</h2>
-              <div className="room-body">
-                {panels.box.unlockedBody.map((line) => <p key={line}>{line}</p>)}
-              </div>
-              <div className="room-evidence" aria-label={locale === 'zh' ? '箱内物件' : 'Contents of the box'}>
-                <div className="room-evidence-badge">
-                  <span>SECTOR 07 / {locale === 'zh' ? '工作证' : 'BADGE'}</span>
-                  <strong>{locale === 'zh' ? '鹿码人' : 'LuMaRen'}</strong>
-                  <small>{locale === 'zh' ? '独立开发者 / 全栈工程师' : 'Independent developer / full-stack engineer'}</small>
-                  <i aria-hidden="true" />
-                </div>
-                <div className="room-evidence-cards">
-                  {[
-                    ['2056', '2.0 L'],
-                    ['2094', '1.8 L'],
-                    ['3088', '1.5 L'],
-                  ].map(([year, amount]) => (
-                    <div key={year}>
-                      <b>{year}</b>
-                      <span>{locale === 'zh' ? '淡水配给' : 'WATER RATION'}</span>
-                      <em>{amount}</em>
-                    </div>
-                  ))}
-                </div>
-              </div>
-              <p className="room-reward">{panels.box.reward}</p>
-            </>
-          );
-        }
         return (
           <>
             <h2>{panels.box.heading}</h2>
@@ -1311,28 +1518,45 @@ export default function RoomExperience({
             <h2>{panels.breaker.heading}</h2>
             <p className="room-panel-lead">{panels.breaker.body}</p>
             <p className="room-panel-note">{panels.breaker.note}</p>
+            <div className={`room-breaker${breakerOff ? ' is-off' : ''}`}>
+              <button
+                type="button"
+                className="room-breaker-lever"
+                role="switch"
+                aria-checked={!breakerOff}
+                aria-label={panels.breaker.mainLabel}
+                onClick={() => {
+                  audioRef.current?.breaker();
+                  if (breakerOff) {
+                    setWorldState({ breaker: 'on' });
+                    recordRoomEvent('control', 'breaker', { zh: '把总闸推上去了。', en: 'Pushed the main breaker back up.' });
+                  } else {
+                    setWorldState({ breaker: 'off' });
+                    recordRoomEvent('control', 'breaker', { zh: '把总闸拉了下来。', en: 'Pulled the main breaker down.' });
+                  }
+                }}
+              >
+                <span className="room-breaker-arm" aria-hidden="true" />
+              </button>
+              <div className="room-breaker-text">
+                <p className="room-breaker-name">{panels.breaker.mainLabel}</p>
+                <p className="room-breaker-state">{breakerOff ? panels.breaker.mainOff : panels.breaker.mainOn}</p>
+              </div>
+            </div>
             <div className="room-charge">
               <div className="room-qr-image">
                 <img src="/wechat-qr.jpg" alt={panels.breaker.qrAlt} />
-                <span>{panels.breaker.qrAlt}</span>
               </div>
-              <div className="room-charge-side">
-                <p className="room-charge-hint">{panels.breaker.chargeHint}</p>
-                <button
-                  className={`room-btn ${chargesLeft > 0 ? 'primary' : ''}`}
-                  type="button"
-                  disabled={chargesLeft === 0}
-                  onClick={() => {
-                    if (chargeByFollowing()) setSignalNote(`${panels.breaker.signalDone} ${panels.breaker.signalProgress.replace('{used}', String(chargesUsed + 1)).replace('{total}', String(MAX_FOLLOW_CHARGES))}`);
-                    else setSignalNote(panels.breaker.signalSpent);
-                  }}
-                >
-                  {chargesLeft > 0
-                    ? `↗ ${panels.breaker.signal} · ${panels.breaker.signalProgress.replace('{used}', String(chargesUsed)).replace('{total}', String(MAX_FOLLOW_CHARGES))}`
-                    : `✓ ${panels.breaker.signalCharged} · ${panels.breaker.signalProgress.replace('{used}', String(chargesUsed)).replace('{total}', String(MAX_FOLLOW_CHARGES))}`}
-                </button>
-                {signalNote && <p className="room-panel-note room-charge-note">{signalNote}</p>}
-              </div>
+              <button
+                className={`room-btn ${chargesLeft > 0 ? 'primary' : ''}`}
+                type="button"
+                disabled={chargesLeft === 0}
+                onClick={() => { chargeByFollowing(); }}
+              >
+                {chargesLeft > 0
+                  ? `↗ ${panels.breaker.signal} · ${panels.breaker.signalProgress.replace('{used}', String(chargesUsed)).replace('{total}', String(MAX_FOLLOW_CHARGES))}`
+                  : `✓ ${panels.breaker.signalProgress.replace('{used}', String(chargesUsed)).replace('{total}', String(MAX_FOLLOW_CHARGES))}`}
+              </button>
             </div>
             <div className="room-beacon">
               <button
@@ -1343,18 +1567,66 @@ export default function RoomExperience({
                   if (!link) return;
                   try {
                     await navigator.clipboard.writeText(link);
-                    setSignalNote(panels.breaker.beaconDone);
+                    setBeaconCopied(true);
+                    window.setTimeout(() => setBeaconCopied(false), 1800);
                   } catch {
-                    setSignalNote(panels.breaker.beaconFail);
+                    /* 复制不了就算了，不额外说话 */
                   }
                 }}
               >
-                ⧉ {panels.breaker.beacon}
+                {beaconCopied ? `✓ ${panels.breaker.beaconCopied}` : `⧉ ${panels.breaker.beacon}`}
               </button>
-              <p className="room-panel-note">{panels.breaker.beaconHint}</p>
             </div>
           </>
         );
+      case 'cache': {
+        const sealed = roomState.world.cache !== 'open';
+        const hasKey = roomState.world.safe === 'open' && roomState.world.key === 'held';
+        const untouched = roomState.world.seed === 'packet';
+        return (
+          <>
+            <h2>{panels.cache.heading}</h2>
+            <p className="room-panel-lead">{sealed ? panels.cache.sealed : untouched ? panels.cache.opened : panels.cache.emptied}</p>
+            {sealed ? (
+              hasKey ? (
+                <div className="room-actions">
+                  <button className="room-btn primary" type="button" onClick={openCache}>{panels.cache.action}</button>
+                </div>
+              ) : (
+                <p className="room-panel-note">{panels.cache.noKey}</p>
+              )
+            ) : (
+              <>
+                {untouched ? (
+                  <div className="room-cache-items">
+                    <figure className="room-cache-item"><Water /></figure>
+                    <figure className="room-cache-item"><Seeds /></figure>
+                  </div>
+                ) : null}
+                {untouched ? <p className="room-panel-note">{panels.cache.taken}</p> : null}
+              </>
+            )}
+          </>
+        );
+      }
+      case 'sill': {
+        const stage = plantStage(roomState);
+        const planted = roomState.world.seed === 'planted';
+        const line = panels.sill.growing[Math.min(panels.sill.growing.length - 1, Math.max(0, stage - 1))];
+        return (
+          <>
+            <h2>{panels.sill.heading}</h2>
+            <p className="room-panel-lead">{planted ? line : panels.sill.empty}</p>
+            {planted ? null : roomState.world.seed === 'packet' ? (
+              <div className="room-actions">
+                <button className="room-btn primary" type="button" onClick={plantSeed}>{panels.sill.action}</button>
+              </div>
+            ) : (
+              <p className="room-panel-note">{panels.sill.noSeed}</p>
+            )}
+          </>
+        );
+      }
       case 'floodMark':
         return (
           <>
@@ -1375,13 +1647,21 @@ export default function RoomExperience({
 
       {inside && (
         <>
-          <div className="room-hud mono">
+          <div className={`room-hud mono${carried.length > 0 ? ' has-pocket' : ''}`}>
             <span>{copy.hud.sector}</span>
             <div className="room-hud-tools">
-              <span className={`room-power${roomState.power <= POWER_CRITICAL ? ' critical' : roomState.power <= POWER_LOW ? ' low' : ''}`}>
-                {copy.hud.power} {Math.round(roomState.power)}%{roomState.power <= POWER_CRITICAL ? ` · ${copy.hud.criticalPower}` : roomState.power <= POWER_LOW ? ` · ${copy.hud.lowPower}` : ''}
+              <span className={`room-power${breakerOff ? ' critical' : roomState.power <= POWER_CRITICAL ? ' critical' : roomState.power <= POWER_LOW ? ' low' : ''}`}>
+                {copy.hud.power} {Math.round(roomState.power)}%{breakerOff ? ` · ${copy.hud.breakerOff}` : roomState.power <= POWER_CRITICAL ? ` · ${copy.hud.criticalPower}` : roomState.power <= POWER_LOW ? ` · ${copy.hud.lowPower}` : ''}
               </span>
               <span className="room-hud-hint">{copy.hud.hint}</span>
+              {carried.length > 0 && (
+                <span className="room-pocket" title={carried.map((item) => `${item.label} · ${item.use}`).join('\n')}>
+                  <span className="room-pocket-label">{copy.hud.pocket}</span>
+                  {carried.map((item) => (
+                    <span className="room-pocket-item" key={item.id} title={item.use}>{item.label}</span>
+                  ))}
+                </span>
+              )}
               {musicPlaying && musicTitle && (
                 <span className="room-music-chip" title={musicTitle}>
                   <i aria-hidden="true" />
@@ -1402,11 +1682,11 @@ export default function RoomExperience({
           {hover && !open && (
             <div className="room-prompt mono">
               <i aria-hidden="true" />
-              <span>{hover === 'computer' && roomState.power <= POWER_CRITICAL
+              <span>{hover === 'computer' && (breakerOff || roomState.power <= POWER_CRITICAL)
                 ? copy.labels.computerDead
                 : hover === 'computer' && !roomState.world.computerOn
                   ? copy.labels.computerOff
-                  : hover === 'robot' && (!roomState.robotOn || roomState.power <= POWER_CRITICAL)
+                  : hover === 'robot' && (!roomState.robotOn || breakerOff || roomState.power <= POWER_CRITICAL)
                     ? copy.labels.robotDead
                     : copy.labels[hover]}</span>
               <em>{copy.hover}</em>
@@ -1536,6 +1816,7 @@ export default function RoomExperience({
           )}
         </div>
       ) : null}
+      {boxLoot ? <BoxContents locale={locale} onClose={() => setBoxLoot(false)} /> : null}
     </div>,
     document.body,
   );

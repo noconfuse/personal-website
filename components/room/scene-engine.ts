@@ -67,6 +67,8 @@ function make(kind: SceneObjectKind, opts: Record<string, unknown>, nextId: (pre
     desc.rotation = [Number(opts.rotation[0]) || 0, Number(opts.rotation[1]) || 0, Number(opts.rotation[2]) || 0];
   }
   if (opts.scale !== undefined) desc.scale = opts.scale as SceneObjectDesc['scale'];
+  // attach 交给 validateSceneResult 按节点总表校验；这里先原样带上
+  if (typeof opts.attach === 'string') desc.attach = opts.attach;
   const material = enumOpt(opts.material, SCENE_MATERIALS);
   if (material) desc.material = material as SceneMaterial;
   if (opts.opacity !== undefined) desc.opacity = Number(opts.opacity);

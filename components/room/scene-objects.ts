@@ -15,9 +15,12 @@ type Animated = {
   frames?: SceneKeyframe[];
 };
 
+/** 把节点 id 解析成场景里的真实对象，供 attach 挂载；返回 null 表示节点暂不可用 */
+export type SceneAnchorResolver = (id: string) => THREE.Object3D | null;
+
 export type SceneObjectLayer = {
   group: THREE.Group;
-  apply: (result: SceneRunResult) => void;
+  apply: (result: SceneRunResult, resolveAnchor?: SceneAnchorResolver) => void;
   clear: () => void;
   update: (elapsed: number) => void;
 };
@@ -388,6 +391,8 @@ export function createSceneObjectLayer(): SceneObjectLayer {
   const group = new THREE.Group();
   group.name = 'room-generated-objects';
   const nodes = new Map<string, THREE.Object3D>();
+  /** 挂在外部节点下的物件：清理时从各自 parent 摘掉，不能只遍历 group.children */
+  let attached: THREE.Object3D[] = [];
   let animated: Animated[] = [];
 
   function clear() {
@@ -395,11 +400,16 @@ export function createSceneObjectLayer(): SceneObjectLayer {
       group.remove(child);
       disposeObject(child);
     }
+    for (const object of attached) {
+      object.parent?.remove(object);
+      disposeObject(object);
+    }
+    attached = [];
     nodes.clear();
     animated = [];
   }
 
-  function apply(result: SceneRunResult) {
+  function apply(result: SceneRunResult, resolveAnchor?: SceneAnchorResolver) {
     clear();
     for (const desc of result.objects) {
       const object = makeObject(desc);
@@ -408,7 +418,14 @@ export function createSceneObjectLayer(): SceneObjectLayer {
       if (desc.rotation) object.rotation.set(desc.rotation[0], desc.rotation[1], desc.rotation[2]);
       if (typeof desc.scale === 'number') object.scale.setScalar(desc.scale);
       else if (Array.isArray(desc.scale)) object.scale.set(desc.scale[0], desc.scale[1], desc.scale[2]);
-      group.add(object);
+      // attach：挂到本体的节点下，position 就是相对该节点的局部坐标，跟着转向/摇摆
+      const anchor = desc.attach ? resolveAnchor?.(desc.attach) ?? null : null;
+      if (anchor) {
+        anchor.add(object);
+        attached.push(object);
+      } else {
+        group.add(object);
+      }
       nodes.set(desc.id, object);
     }
     animated = result.animations.flatMap((spec) => {

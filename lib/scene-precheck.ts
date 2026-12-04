@@ -8,7 +8,7 @@
  */
 import type { RoomContext } from './robot-prompts';
 import {
-  MAX_SCENE_CODE_CHARS, validateSceneResult,
+  MAX_SCENE_CODE_CHARS, assertSceneCode, validateSceneResult,
   type SceneMood, type SceneObjectKind,
 } from '../components/room/scene-descriptors';
 import { executeScenePatch, type SceneBase } from '../components/room/scene-engine';
@@ -30,6 +30,15 @@ export function sceneBlockedReason(name: string, argsJson: string, room: RoomCon
     return zh
       ? `失败：场景代码 ${code.length} 字符，超过 ${MAX_SCENE_CODE_CHARS} 上限，什么都没加。`
       : `Failed: ${code.length} characters exceeds the ${MAX_SCENE_CODE_CHARS}-character scene limit; nothing was added.`;
+  }
+  // 浏览器 Worker 用同一条规则拦禁用 API；这里必须先拦，否则浏览器执行失败、P-9 却说改好了。
+  try {
+    assertSceneCode(code);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return zh
+      ? `失败：这段场景代码没能通过沙箱检查（${detail.slice(0, 80)}），浏览器一条都不会执行，什么都没加。别再用 document/window/localStorage/fetch/import 这类 API，只用 room.*；改好后重新执行。`
+      : `Failed: this scene code was rejected by the sandbox (${detail.slice(0, 80)}); the browser will not execute a single line, nothing was added. Use only room.* — no document/window/localStorage/fetch/import; fix it and execute again.`;
   }
   const visibleObjects = room?.sceneObjects ?? [];
   const allObjectIds = room?.sceneObjectIds ?? visibleObjects.flatMap((item) => item.id ? [item.id] : []);

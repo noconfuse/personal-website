@@ -21,7 +21,10 @@ export type HotspotId =
   | 'window'
   | 'ladder'
   | 'breaker'
-  | 'floodMark';
+  | 'floodMark'
+  | 'cache'
+  | 'sill'
+  | 'photo';
 
 export type FarmTask = { done: boolean; text: string };
 export type DiaryEntry = { date: string; text: string };
@@ -29,7 +32,11 @@ export type DiaryEntry = { date: string; text: string };
 export type RoomCopy = {
   hud: {
     sector: string; hint: string; found: string; sound: string; muted: string;
-    power: string; lowPower: string; criticalPower: string;
+    power: string; lowPower: string; criticalPower: string; breakerOff: string;
+    /** 身上带着的东西：拿在手里却没地方用的，就靠这一排提醒 */
+    pocket: string;
+    items: { key: string; fuse: string; seed: string };
+    uses: { key: string; fuse: string; seed: string };
     robotOn: string; robotOff: string;
     robotConfirm: string; confirm: string; cancel: string;
   };
@@ -52,10 +59,11 @@ export type RoomCopy = {
     notice: { heading: string; masthead: string; body: string[]; note: string };
     calendar: { heading: string; note: string };
     toilet: { heading: string; body: string; note: string };
-    radio: { heading: string; body: string; signal: string[] };
+    radio: { heading: string; body: string; signal: string[]; stations: { freq: string; label: string }[]; noPower: string };
     tv: { heading: string; body: string; log: string };
     newspaper: { heading: string; masthead: string; date: string; headline: string; body: string[] };
     poster: { heading: string; body: string };
+    photo: { heading: string; body: string };
     farm: { heading: string; note: string; tasks: FarmTask[] };
     door: { heading: string; body: string };
     shelf: { heading: string; body: string; listTitle: string; techTitle: string; back: string; empty: string; tucked: string };
@@ -70,16 +78,15 @@ export type RoomCopy = {
       cleared: string;
       locked: string;
       open: string;
-      unlockedTitle: string;
-      unlockedBody: string[];
-      reward: string;
     };
     stove: { heading: string; body: string; log: string };
     window: { heading: string; body: string; sighting: string; darkSighting: string; marks: string };
     ladder: { heading: string; body: string; note: string };
-    breaker: { heading: string; body: string; note: string; signal: string; signalDone: string; signalCancel: string; signalCharged: string; signalSpent: string; chargeHint: string; signalProgress: string; qrAlt: string; beacon: string; beaconHint: string; beaconDone: string; beaconFail: string };
+    breaker: { heading: string; body: string; note: string; mainLabel: string; mainOn: string; mainOff: string; signal: string; signalProgress: string; qrAlt: string; beacon: string; beaconCopied: string };
     scene: { open: string; undo: string; redo: string; original: string; pickHint: string; reverted: string; source: string; empty: string; applied: string; error: string; hint: string };
     floodMark: { heading: string; body: string; note: string };
+    cache: { heading: string; sealed: string; noKey: string; action: string; opened: string; taken: string; emptied: string };
+    sill: { heading: string; empty: string; noSeed: string; action: string; growing: string[] };
   };
 };
 
@@ -94,6 +101,10 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
       power: '电量',
       lowPower: '电量偏低',
       criticalPower: '电量耗尽',
+      breakerOff: '总闸跳了',
+      pocket: '身上',
+      items: { key: '钥匙', fuse: '保险丝', seed: '种子' },
+      uses: { key: '门板上那道缝', fuse: '配电箱', seed: '窗台的铁罐' },
       robotOn: '陪护机 · 开',
       robotOff: '陪护机 · 关',
       robotConfirm: '开启陪护机？',
@@ -117,7 +128,7 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
       robot: '埋在废铁里的陪护机',
       robotDead: '停了的陪护机',
       robotSwitch: '陪护机开关',
-      radio: '关着的收音机',
+      radio: '旧收音机',
       tv: '关着的电视',
       newspaper: '受潮的报纸',
       farm: '自给种植计划',
@@ -134,6 +145,9 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
       ladder: '靠墙的梯子',
       breaker: '马桶旁的配电箱',
       floodMark: '门左侧框上的旧水痕',
+      cache: '门板上那道缝',
+      sill: '窗台上的铁罐',
+      photo: '桌上的合照',
     },
     panels: {
       computer: {
@@ -204,9 +218,15 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
         note: '第七区的规矩：能冲的水，比能喝的水还贵。',
       },
       radio: {
-        heading: '关着的收音机',
+        heading: '收音机',
         body: '旋钮早就锈住了。你使了点劲，还是把它拧开了。屋里所有的声音，一下子都被它压住了。',
-        signal: ['「……沙沙……」', '「……别喝海水……」', '「……沙沙……」'],
+        signal: ['「……沙沙……」', '「……还在……还在……还在……」', '「……别喝海水……」'],
+        stations: [
+          { freq: '87.3', label: '沙沙，偶尔一句「别喝海水」' },
+          { freq: '104.7', label: '很轻，机器贴着耳朵重复「还在」' },
+          { freq: '121.5', label: '只有沙沙' },
+        ],
+        noPower: '没电。总闸在马桶旁的配电箱里。',
       },
       tv: {
         heading: '关着的电视',
@@ -224,6 +244,10 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
         heading: '墙上的海报',
         body: '旧世界的广告，下半张被海水泡烂了。你还看得清一行字：「畅饮无限 · 纯净水年卡」。旁边有人用红笔补了一句：别信。',
       },
+      photo: {
+        heading: '桌上的合照',
+        body: '三个人，一面空墙。相框靠在桌角，边角磨白了，颜色褪得很轻。',
+      },
       farm: {
         heading: '自给种植计划',
         note: '背面写着：等下一场雨。',
@@ -238,7 +262,7 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
       },
       door: {
         heading: '封死的门',
-        body: '门外是水。三根钢梁，用了一整年才把门封上。钥匙压在第三根钢梁后面，后来没有人再去找过。',
+        body: '门外是水。三根钢梁，用了一整年才把门封上。最上面那根钢梁底下，靠门轴那一侧，门板像是能揭开——缝里的漆掉得比别处干净。',
       },
       shelf: {
         heading: '墙角的铁架',
@@ -271,16 +295,6 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
         cleared: '清空',
         locked: '锁着',
         open: '打开',
-        unlockedTitle: '箱子开了',
-        unlockedBody: [
-          '最上面是一枚旧钥匙，用麻绳拴着。门后第三根钢梁下面那把，原来在这里。',
-          '下面压着一张照片：三个人站在屋顶上，在下雨。背面写着「3088 · 雨来得晚」。',
-          '照片下面压着一张工作证：鹿码人，独立开发者 / 全栈工程师。证件照被水泡掉了一半。',
-          '工作证下面压着几张配给卡：2056 年写着 2.0 L，2094 年降到 1.8 L，3088 年的那张只剩 1.5 L，数字被人反复描过。',
-          '最底下是一张对折的纸，字迹很用力：「如果有一天你打开这个箱子，说明你还在。水、电池、种子，你都可以用。别客气，也别一个人待太久。」',
-          '纸的背面还有一行小字：「找我的话，写邮件。我还在做东西。」',
-        ],
-        reward: '隐藏的东西 · 已找到',
       },
       stove: {
         heading: '还在烧的铁炉',
@@ -301,20 +315,16 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
       },
       breaker: {
         heading: '马桶旁的配电箱',
-        body: '铁盒上有一排旧闸刀和一块小灯。灯平时几乎不亮。盒底有一根线穿进墙里，线的那一头不在屋里。',
-        note: '小灯旁边刻着两个词：SHARE / 3088。',
-        signal: '我关注了，打卡充电',
-        signalDone: '已充电 12%。',
-        signalCancel: '没有充电。',
-        signalCharged: '已关注 · 已充电',
-        signalSpent: '今天的 5 次打卡用完了。之后屋子靠分享坐标带来的真实访客回电。',
-        chargeHint: '扫码关注，点一下回电 12%；每天 5 次。',
-        signalProgress: '今日 {used}/{total}',
+        body: '一排旧闸刀，一块几乎不亮的小灯。盒底那根线穿进墙里，另一头不在屋里。',
+        note: '小灯旁刻着：SHARE / 3088。',
+        mainLabel: '总闸',
+        mainOn: '合着',
+        mainOff: '跳了 · 推上去',
+        signal: '扫码回电',
+        signalProgress: '{used}/{total}',
         qrAlt: '公众号二维码',
-        beacon: '复制屋子的坐标',
-        beaconHint: '发给别人。有人循着坐标进屋，配电箱就记一次。',
-        beaconDone: '坐标已复制。发出去吧。',
-        beaconFail: '复制失败——换用浏览器的地址栏复制吧。',
+        beacon: '复制坐标',
+        beaconCopied: '已复制',
       },
       scene: {
         open: '看看屋子里的改造',
@@ -334,6 +344,26 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
         body: '门的左边框上有一排细刻线，旁边是被水泡白的年份。最低的一道是 2056，最高的一道是 3088。',
         note: '有人每次水退了就刻一道。后来大概没再退过。',
       },
+      cache: {
+        heading: '最上面那根钢梁下面',
+        sealed: '门板上有一道缝，缝里是个锁孔。漆掉了，露出来的铁是新的。',
+        noKey: '锁孔是空的。钥匙压在箱子最上面。',
+        action: '用钥匙撬开',
+        opened: '盖板掀开，里面垫着油布：一瓶淡水、一包种子。他一样都没舍得用。',
+        taken: '种子进了你的外套口袋。水还留在缝里。',
+        emptied: '盖板开着，油布还在，角上洇开一小片水渍。',
+      },
+      sill: {
+        heading: '窗台上的铁罐',
+        empty: '一只旧铁罐，里面是去年干掉的土，硬得能敲出声。',
+        noSeed: '土还是干的。要有种子才行。',
+        action: '把种子按进土里',
+        growing: [
+          '土面鼓起一小块。你今天做了一件很久没人做过的事。',
+          '顶出来一截芽，白得发亮，弯着。',
+          '两片小叶子撑开了，朝着窗缝那点光。它不管外面是什么。',
+        ],
+      },
     },
   },
   en: {
@@ -346,6 +376,10 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
       power: 'PWR',
       lowPower: 'LOW POWER',
       criticalPower: 'NO POWER',
+      breakerOff: 'BREAKER TRIPPED',
+      pocket: 'CARRIED',
+      items: { key: 'KEY', fuse: 'FUSE', seed: 'SEEDS' },
+      uses: { key: 'the seam in the door', fuse: 'the breaker panel', seed: 'the can on the sill' },
       robotOn: 'CARETAKER · ON',
       robotOff: 'CARETAKER · OFF',
       robotConfirm: 'Wake the caretaker?',
@@ -369,7 +403,7 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
       robot: 'A caretaker unit buried in scrap',
       robotDead: 'A caretaker unit, powered down',
       robotSwitch: 'Caretaker switch',
-      radio: 'A radio, switched off',
+      radio: 'An old radio',
       tv: 'A television, switched off',
       newspaper: 'A damp newspaper',
       farm: 'A self-sufficiency growing plan',
@@ -386,6 +420,9 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
       ladder: 'A ladder against the wall',
       breaker: 'The breaker box beside the toilet',
       floodMark: 'Old water marks on the left doorframe',
+      cache: 'The seam in the door panel',
+      sill: 'A tin can on the windowsill',
+      photo: 'A photograph on the desk',
     },
     panels: {
       computer: {
@@ -456,9 +493,15 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
         note: 'Sector 07 rule: water you can flush costs more than water you can drink.',
       },
       radio: {
-        heading: 'A radio, switched off',
+        heading: 'The radio',
         body: 'The dial seized up years ago. You force it anyway, and it turns. Every other sound in the room is pressed flat under it.',
-        signal: ['"…sshhh…"', '"…do not drink the sea…"', '"…sshhh…"'],
+        signal: ['"…sshhh…"', '"…still… still… still…"', '"…do not drink the sea…"'],
+        stations: [
+          { freq: '87.3', label: 'Static, and now and then "do not drink the sea"' },
+          { freq: '104.7', label: 'Faint, a machine whispering "still, still, still" close to your ear' },
+          { freq: '121.5', label: 'Only static' },
+        ],
+        noPower: 'No power. The main breaker is in the box beside the toilet.',
       },
       tv: {
         heading: 'A television, switched off',
@@ -476,6 +519,10 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
         heading: 'A poster on the wall',
         body: 'An advertisement from the old world; the sea rotted away its lower half. One line is still legible: "DRINK WITHOUT LIMIT · ANNUAL PURE WATER PASS". Someone added in red pen: do not believe it.',
       },
+      photo: {
+        heading: 'A photograph on the desk',
+        body: 'Three people, one empty wall. The frame leans at the corner of the desk, its corners rubbed pale, the colour faded but not gone.',
+      },
       farm: {
         heading: 'A self-sufficiency growing plan',
         note: 'On the back: wait for the next rain.',
@@ -490,7 +537,7 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
       },
       door: {
         heading: 'A door, sealed shut',
-        body: 'Water on the other side. Three steel beams, a whole year of work. The key is behind the third beam. No one has gone looking for it since.',
+        body: 'Water on the other side. Three steel beams, a whole year of work. Under the topmost beam, on the hinge side, the panel looks like it could be lifted — the paint in that seam is gone cleaner than anywhere else.',
       },
       shelf: {
         heading: 'A steel rack in the corner',
@@ -523,16 +570,6 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
         cleared: 'CLEAR',
         locked: 'LOCKED',
         open: 'OPEN',
-        unlockedTitle: 'The box is open',
-        unlockedBody: [
-          'On top, an old key on a hemp cord. So this is the one from behind the third steel beam.',
-          'Under it, a photograph: three people on a rooftop, in the rain. On the back: "3088 · the rain came late".',
-          'Beneath the photo, a work badge: LuMaRen, independent developer and full-stack engineer. Half of the portrait has dissolved in water.',
-          'Under the badge, several ration cards: 2056 reads 2.0 L, 2094 drops to 1.8 L, and the 3088 card is down to 1.5 L — the numbers traced over many times.',
-          'At the bottom, a sheet of paper folded in two, the writing pressed hard: "If you have opened this box, then you are still here. Water, batteries, seeds — all of it is yours. Do not be polite. And do not stay alone too long."',
-          'On the back of the sheet, smaller: "If you want to find me, write an email. I am still making things."',
-        ],
-        reward: 'SOMETHING HIDDEN · FOUND',
       },
       stove: {
         heading: 'An iron stove, still burning',
@@ -553,20 +590,16 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
       },
       breaker: {
         heading: 'The breaker box beside the toilet',
-        body: 'An iron box with old switches and a small lamp. The lamp is almost always dark. A cable at the bottom goes into the wall; the other end is not in this room.',
-        note: 'Two words are scratched beside the lamp: SHARE / 3088.',
-        signal: 'Followed — check in',
-        signalDone: 'Charged 12%.',
-        signalCancel: 'No charge.',
-        signalCharged: 'Followed · Charged',
-        signalSpent: 'All 5 check-ins for today are spent. From here the room runs on real visitors who arrive through the shared coordinates.',
-        chargeHint: 'Scan, follow, tap: 12% back. Five times a day.',
-        signalProgress: 'Today {used}/{total}',
+        body: 'A row of old levers, a lamp that barely lights. A cable leaves the bottom and goes into the wall — the other end is not in this room.',
+        note: 'Two words cut beside the lamp: SHARE / 3088.',
+        mainLabel: 'MAIN',
+        mainOn: 'closed',
+        mainOff: 'tripped · push up',
+        signal: 'Scan to charge',
+        signalProgress: '{used}/{total}',
         qrAlt: 'Official account QR code',
-        beacon: 'Copy this room’s coordinates',
-        beaconHint: 'Send it out. Each visitor through the coordinates is one more signal.',
-        beaconDone: 'Coordinates copied. Go send them.',
-        beaconFail: 'Could not copy — use the address bar instead.',
+        beacon: 'Copy coordinates',
+        beaconCopied: 'Copied',
       },
       scene: {
         open: 'See the room changes',
@@ -585,6 +618,26 @@ export const ROOM_COPY: Record<Locale, RoomCopy> = {
         heading: 'Old water marks on the left doorframe',
         body: 'A row of fine scratches on the left frame of the door, with years bleached pale beside them. The lowest reads 2056; the highest, 3088.',
         note: 'Someone cut a line each time the water went down. It probably never went down again.',
+      },
+      cache: {
+        heading: 'Under the topmost beam',
+        sealed: 'There is a seam in the door panel, and a keyhole inside it. The paint is gone; the iron underneath is new.',
+        noKey: 'The keyhole is empty. The key is on top of everything in the strongbox.',
+        action: 'Pry it open with the key',
+        opened: 'The cover swings out. Inside, on oilcloth: a bottle of fresh water, a packet of seeds. He never used any of it.',
+        taken: 'The seeds go into your coat pocket. The water stays in the seam.',
+        emptied: 'The cover hangs open. The oilcloth is still there, a water stain seeping from one corner.',
+      },
+      sill: {
+        heading: 'The tin can on the windowsill',
+        empty: 'An old tin can, filled with last year\u2019s soil. Hard enough to ring when you knock it.',
+        noSeed: 'The soil is dry. You would need seeds.',
+        action: 'Press the seeds into the soil',
+        growing: [
+          'The soil lifts in one small place. You did something today that nobody has done here in a long time.',
+          'A shoot pushes out, pale and bent, almost white.',
+          'Two small leaves open toward the light in the window seam. It does not care what is outside.',
+        ],
       },
     },
   },

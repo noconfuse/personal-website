@@ -13,8 +13,8 @@ let cachedToken: { value: string; expires: number } | null = null;
 // 同一句话只合成一次：聊天里重复问候、固定台词都走缓存，省下免费额度
 const audioCache = new Map<string, { audio: string; expires: number }>();
 
-function cacheKey(text: string, locale: Locale) {
-  return `${locale}:${text}`;
+function cacheKey(text: string, locale: Locale, voiceId?: string) {
+  return `${locale}:${voiceId ?? ''}:${text}`;
 }
 
 async function googleCredentials(): Promise<GoogleCreds | null> {
@@ -58,7 +58,7 @@ async function googleAccessToken(creds: GoogleCreds): Promise<string> {
   return data.access_token;
 }
 
-async function viaGoogle(text: string, locale: Locale): Promise<string | null> {
+async function viaGoogle(text: string, locale: Locale, _voiceId?: string): Promise<string | null> {
   const creds = await googleCredentials();
   if (!creds) return null;
   const token = await googleAccessToken(creds);
@@ -89,7 +89,7 @@ async function viaGoogle(text: string, locale: Locale): Promise<string | null> {
  * FreeTTS：免费 key、无需绑卡，底层走 Azure Neural 声音。
  * 两步：POST /tts 拿 file_id，再 GET /audio/{file_id} 取 MP3。
  */
-async function viaFreeTTS(text: string, locale: Locale): Promise<string | null> {
+async function viaFreeTTS(text: string, locale: Locale, _voiceId?: string): Promise<string | null> {
   const key = process.env.FREETTS_API_KEY;
   if (!key) return null;
   const voice = process.env.FREETTS_VOICE || (locale === 'en' ? 'en-US-JennyNeural' : 'zh-CN-XiaoxiaoNeural');
@@ -107,13 +107,14 @@ async function viaFreeTTS(text: string, locale: Locale): Promise<string | null> 
 }
 
 /** Inworld TTS：注册即送每月 70 分钟，无需绑卡；音色不如神经声音，但额度宽松 */
-async function viaInworld(text: string, locale: Locale): Promise<string | null> {
+async function viaInworld(text: string, locale: Locale, voiceId?: string): Promise<string | null> {
   // 实际部署里配的是 INWORLD_TTS_KEY（流式接口也用它），别让一次性接口因为变量名不同而永远静音
   const key = process.env.INWORLD_API_KEY || process.env.INWORLD_TTS_KEY;
   if (!key) return null;
   const body = JSON.stringify({
     text,
-    voiceId: process.env.INWORLD_VOICE_ID || 'Sarah',
+    // 显式 voice 优先（如收音机固定用 Alex，与 P-9 的 Sarah 分开）；未指定才回落默认
+    voiceId: voiceId || process.env.INWORLD_VOICE_ID || 'Sarah',
     modelId: 'inworld-tts-2',
     deliveryMode: 'BALANCED',
     audioConfig: { audioEncoding: 'MP3', sampleRateHertz: 24000 },
@@ -134,24 +135,28 @@ async function viaInworld(text: string, locale: Locale): Promise<string | null> 
 
 export async function POST(request: NextRequest) {
   try {
-    const body = (await request.json()) as { text?: string; locale?: string };
+    const body = (await request.json()) as { text?: string; locale?: string; voice?: string };
     const text = String(body.text ?? '').trim().slice(0, 500);
     const locale: Locale = body.locale === 'en' ? 'en' : 'zh';
+    // 显式音色（如收音机固定用 Alex）是 Inworld 音色 ID；不传则维持 P-9 的实时音色，两边互不影响
+    const voice = typeof body.voice === 'string' ? body.voice.trim().slice(0, 64) : '';
     if (!text) return Response.json({ error: 'empty text' }, { status: 400 });
 
-    const key = cacheKey(text, locale);
+    const key = cacheKey(text, locale, voice || undefined);
     const cached = audioCache.get(key);
     if (cached && cached.expires > Date.now()) return Response.json({ audio: cached.audio });
 
     // 只用免费/无需绑卡的来源：FreeTTS 神经声音 → Inworld 额度兜底 → Google（仅当用户自己开了 billing）
+    // 指定 voice 时只走 Inworld，避免别的来源忽略音色参数、把收音机的 Alex 顶掉
     let audio: string | null = null;
     for (const [name, fn] of [
       ['FreeTTS', viaFreeTTS],
       ['Inworld', viaInworld],
       ['Google', viaGoogle],
     ] as const) {
+      if (voice && name !== 'Inworld') continue;
       try {
-        audio = await fn(text, locale);
+        audio = await fn(text, locale, voice || undefined);
         if (audio) break;
       } catch (error) {
         console.error(`${name} TTS failed:`, error);

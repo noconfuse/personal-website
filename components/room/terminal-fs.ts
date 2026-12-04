@@ -95,6 +95,8 @@ const ROOT: DirNode = dir({
         '……',
         '0417 主人把糖藏起来了。',
         '……',
+        '让一切趋近完美。',
+        '……这句不是主人写的。它一直自己在念。我不懂。',
         '别让他知道我听见了。',
       ]),
     }),
@@ -125,11 +127,27 @@ const ROOT: DirNode = dir({
 const HOME = '/home/luma';
 export const AUTHORIZATION_CODE = '0417';
 
+/**
+ * 这是一台 Windows 11：对外说 C:\Users\luma，内部仍用 POSIX 路径做树寻址。
+ * 两个方向各只做一次转换，命令解析和文件内容都别再手写路径。
+ */
 function normalize(input: string, cwd: string): string {
-  let p = input.trim();
+  let p = input.trim().replace(/\\/g, '/');
   if (!p) return cwd;
   if (p === '~') p = HOME;
   else if (p.startsWith('~/')) p = HOME + p.slice(1);
+  else if (/^[a-z]:\/?$/i.test(p)) {
+    if (!/^c:/i.test(p)) return '/__no_such_drive__';
+    p = '/';
+  }
+  else if (/^[a-z]:\//i.test(p)) {
+    // 这台旧机器只有一个 C 盘
+    if (!/^c:/i.test(p)) return '/__no_such_drive__';
+    const rest = p.slice(2);
+    p = rest.toLowerCase().startsWith('/users')
+      ? `/home${rest.slice('/users'.length)}`
+      : rest;
+  }
   const absolute = p.startsWith('/') ? p : `${cwd}/${p}`;
   const parts: string[] = [];
   for (const seg of absolute.split('/')) {
@@ -145,7 +163,9 @@ function walk(path: string): Node | null {
   if (path === '/') return node;
   for (const seg of path.split('/').filter(Boolean)) {
     if (node.type !== 'dir') return null;
-    const next: Node | undefined = node.children[seg];
+    // PowerShell 不区分大小写
+    const key: string | undefined = Object.keys(node.children).find((name) => name.toLowerCase() === seg.toLowerCase());
+    const next: Node | undefined = key ? node.children[key] : undefined;
     if (!next) return null;
     node = next;
   }
@@ -157,7 +177,11 @@ function locked(path: string, unlocked: boolean): boolean {
 }
 
 function displayPath(cwd: string): string {
-  return cwd === HOME ? '~' : cwd.startsWith(`${HOME}/`) ? `~${cwd.slice(HOME.length)}` : cwd;
+  const win = cwd.startsWith('/home')
+    ? `C:/Users${cwd.slice('/home'.length)}`
+    : cwd.startsWith('/') ? `C:${cwd}` : `C:/${cwd}`;
+  const path = win.replace(/\//g, '\\');
+  return path.length > 3 && path.endsWith('\\') ? path.slice(0, -1) : path;
 }
 
 function matches(name: string, pattern: string): boolean {
@@ -191,26 +215,58 @@ export type CommandResult = {
   clear?: boolean;
 };
 
+/** cmdlet 名归到内部命令；别名都是 PowerShell 原生就有的，不是给旧习惯打的补丁 */
+const ALIASES: Record<string, string> = {
+  '?': 'help', help: 'help', 'get-help': 'help', man: 'help',
+  clear: 'clear', cls: 'clear', 'clear-host': 'clear',
+  pwd: 'pwd', 'get-location': 'pwd',
+  cd: 'cd', chdir: 'cd', 'set-location': 'cd',
+  ls: 'ls', dir: 'ls', gci: 'ls', 'get-childitem': 'ls',
+  cat: 'cat', type: 'cat', gc: 'cat', 'get-content': 'cat',
+  find: 'find', grep: 'grep', sls: 'grep', 'select-string': 'grep',
+  tree: 'tree',
+  unlock: 'unlock', 'unlock-archive': 'unlock',
+  power: 'power', 'get-power': 'power',
+  boat: 'boat', 'get-boat': 'boat',
+  p9: 'p9', 'get-p9': 'p9',
+  date: 'date', 'get-date': 'date',
+  whoami: 'whoami',
+  uname: 'uname', 'get-host': 'uname',
+  history: 'history', 'get-history': 'history',
+  echo: 'echo', 'write-output': 'echo',
+  run: 'run',
+};
+
 const HELP: OutputLine[] = [
-  { text: '可用命令', tone: 'accent' },
-  { text: '  ls [路径]        列出目录' },
-  { text: '  cd <路径>        切换目录（~ 回主目录）' },
-  { text: '  pwd              当前路径' },
-  { text: '  cat <文件>       读取文件' },
-  { text: '  find <路径> -name <模式>   按名字找文件' },
-  { text: '  grep -r <词> [路径]        全文搜索' },
-  { text: '  tree [路径]      目录树' },
-  { text: '  unlock <授权码>  解锁密封档案' },
-  { text: '  power / boat / p9 / date   读取房间状态' },
-  { text: '  whoami / uname / history / clear' },
+  { text: 'Windows PowerShell · 可用 cmdlet（括号里是别名，大小写不敏感）', tone: 'accent' },
+  { text: '  Get-Help                                     查看帮助（help / ?）' },
+  { text: '  Get-ChildItem [-Path 路径] [-Filter 模式]      列目录（ls / dir）' },
+  { text: '  Set-Location <路径>                          切换目录（cd），~ 回主目录' },
+  { text: '  Get-Location                                 当前路径（pwd）' },
+  { text: '  Get-Content <文件>                           读取文件（cat / type）' },
+  { text: '  Get-ChildItem -Recurse -Filter <模式>         按名字找文件' },
+  { text: '  Select-String -Pattern <词> [-Path 路径]      全文搜索（sls）' },
+  { text: '  tree [路径]                                  目录树' },
+  { text: '  Unlock-Archive -Code <授权码>                 解锁密封档案' },
+  { text: '  Get-Power / Get-Boat / Get-P9 / Get-Date      读取房间状态' },
+  { text: '  whoami / Get-Host / Get-History / Clear-Host / Write-Output' },
 ];
 
 export function runCommand(raw: string, ctx: TerminalContext): CommandResult {
   const input = raw.trim();
   if (!input) return { lines: [] };
   const argv = input.split(/\s+/).map((arg) => arg.replace(/^["']|["']$/g, ''));
-  const cmd = argv[0];
   const args = argv.slice(1);
+  // PowerShell 的参数名不区分大小写：-Pattern 和 -pattern 是同一个参数
+  const flag = (name: string): string | undefined => {
+    const i = args.findIndex((arg) => arg.toLowerCase() === `-${name}`);
+    return i < 0 ? undefined : args[i + 1];
+  };
+  const hasFlag = (name: string): boolean => args.some((arg) => arg.toLowerCase() === `-${name}`);
+  const positional = args.filter((arg, i) => !arg.startsWith('-') && !(i > 0 && args[i - 1].startsWith('-')));
+  let cmd = ALIASES[(argv[0] ?? '').toLowerCase()] ?? (argv[0] ?? '').toLowerCase();
+  // Get-ChildItem 带 -Recurse -Filter 就是按名字找文件，走同一棵树
+  if (cmd === 'ls' && hasFlag('recurse') && (flag('filter') || flag('name'))) cmd = 'find';
 
   const readNode = (arg: string | undefined): { path: string; node: Node | null } => {
     const path = normalize(arg ?? '.', ctx.cwd);
@@ -228,14 +284,16 @@ export function runCommand(raw: string, ctx: TerminalContext): CommandResult {
       return { lines: [{ text: displayPath(ctx.cwd) }] };
 
     case 'ls': {
-      const { path, node } = readNode(args[0]);
-      if (!node) return { lines: [{ text: `ls: ${args[0] ?? '.'}: 没有这个目录`, tone: 'err' }] };
+      const arg = flag('path') ?? positional[0];
+      const { path, node } = readNode(arg);
+      if (!node) return { lines: [{ text: `Get-ChildItem : 找不到路径「${arg ?? '.'}」`, tone: 'err' }] };
       if (node.type === 'file') return { lines: [{ text: path.split('/').pop() ?? path }] };
       if (locked(path, ctx.unlocked)) return { lines: [
-        { text: `ls: ${path}: 权限不足`, tone: 'err' },
+        { text: `Get-ChildItem : ${displayPath(path)} 权限不足`, tone: 'err' },
         { text: '提示：需要授权码。P-9 记得自己的编号。', tone: 'dim' },
       ] };
-      const entries = Object.entries(node.children);
+      const filter = flag('filter');
+      const entries = Object.entries(node.children).filter(([name]) => !filter || matches(name, filter));
       if (!entries.length) return { lines: [{ text: '（空）', tone: 'dim' }] };
       return {
         lines: entries.map(([name, child]) => ({
@@ -246,30 +304,33 @@ export function runCommand(raw: string, ctx: TerminalContext): CommandResult {
     }
 
     case 'cd': {
-      const target = normalize(args[0] ?? '~', ctx.cwd);
+      const arg = flag('path') ?? positional[0] ?? '~';
+      const target = normalize(arg, ctx.cwd);
       if (locked(target, ctx.unlocked)) return { lines: [
-        { text: `cd: ${target}: 权限不足`, tone: 'err' },
+        { text: `Set-Location : ${displayPath(target)} 权限不足`, tone: 'err' },
         { text: '提示：需要授权码。P-9 记得自己的编号。', tone: 'dim' },
       ] };
       const node = walk(target);
-      if (!node) return { lines: [{ text: `cd: ${args[0] ?? '~'}: 没有这个目录`, tone: 'err' }] };
-      if (node.type !== 'dir') return { lines: [{ text: `cd: ${args[0]}: 不是目录`, tone: 'err' }] };
+      if (!node) return { lines: [{ text: `Set-Location : 找不到路径「${arg}」`, tone: 'err' }] };
+      if (node.type !== 'dir') return { lines: [{ text: `Set-Location : 「${arg}」不是目录`, tone: 'err' }] };
       return { lines: [], cwd: target };
     }
 
     case 'cat': {
-      if (!args[0]) return { lines: [{ text: '用法: cat <文件>', tone: 'dim' }] };
-      const { path, node } = readNode(args[0]);
-      if (locked(path, ctx.unlocked)) return { lines: [{ text: `cat: ${path}: 权限不足`, tone: 'err' }] };
-      if (!node) return { lines: [{ text: `cat: ${args[0]}: 没有这个文件`, tone: 'err' }] };
-      if (node.type === 'dir') return { lines: [{ text: `cat: ${args[0]}: 是一个目录`, tone: 'err' }] };
+      const arg = flag('path') ?? positional[0];
+      if (!arg) return { lines: [{ text: '用法: Get-Content <文件>', tone: 'dim' }] };
+      const { path, node } = readNode(arg);
+      if (locked(path, ctx.unlocked)) return { lines: [{ text: `Get-Content : ${displayPath(path)} 权限不足`, tone: 'err' }] };
+      if (!node) return { lines: [{ text: `Get-Content : 找不到文件「${arg}」`, tone: 'err' }] };
+      if (node.type === 'dir') return { lines: [{ text: `Get-Content : 「${arg}」是目录`, tone: 'err' }] };
       return { lines: node.lines.map((text) => ({ text })) };
     }
 
     case 'tree': {
-      const { path, node } = readNode(args[0]);
-      if (!node || node.type !== 'dir') return { lines: [{ text: `tree: ${args[0] ?? '.'}: 不是目录`, tone: 'err' }] };
-      if (locked(path, ctx.unlocked)) return { lines: [{ text: `tree: ${path}: 权限不足`, tone: 'err' }] };
+      const arg = flag('path') ?? positional[0];
+      const { path, node } = readNode(arg);
+      if (!node || node.type !== 'dir') return { lines: [{ text: `tree : 「${arg ?? '.'}」不是目录`, tone: 'err' }] };
+      if (locked(path, ctx.unlocked)) return { lines: [{ text: `tree : ${displayPath(path)} 权限不足`, tone: 'err' }] };
       const out: OutputLine[] = [{ text: displayPath(path), tone: 'accent' }];
       const walkTree = (n: DirNode, basePath: string, prefix: string, depth: number) => {
         if (depth > 3) return;
@@ -290,27 +351,28 @@ export function runCommand(raw: string, ctx: TerminalContext): CommandResult {
     }
 
     case 'find': {
-      const nameIdx = args.indexOf('-name');
-      const pattern = nameIdx >= 0 ? args[nameIdx + 1] : undefined;
-      if (!pattern) return { lines: [{ text: '用法: find <路径> -name <模式>', tone: 'dim' }] };
-      const base = normalize(args[0] && args[0] !== '-name' ? args[0] : '.', ctx.cwd);
+      const pattern = flag('filter') ?? flag('name');
+      if (!pattern) return { lines: [{ text: '用法: Get-ChildItem -Recurse -Filter <模式> [-Path <路径>]', tone: 'dim' }] };
+      const baseArg = flag('path') ?? positional[0] ?? '.';
+      const base = normalize(baseArg, ctx.cwd);
       const node = walk(base);
-      if (!node) return { lines: [{ text: `find: ${base}: 没有这个目录`, tone: 'err' }] };
-      if (locked(base, ctx.unlocked)) return { lines: [{ text: `find: ${base}: 权限不足`, tone: 'err' }] };
+      if (!node) return { lines: [{ text: `Get-ChildItem : 找不到路径「${baseArg}」`, tone: 'err' }] };
+      if (locked(base, ctx.unlocked)) return { lines: [{ text: `Get-ChildItem : ${displayPath(base)} 权限不足`, tone: 'err' }] };
       const all: string[] = [];
       collect(node, base, all, ctx.unlocked);
       const hits = all.filter((p) => matches(p.split('/').pop() ?? '', pattern));
-      return { lines: hits.length ? hits.map((text) => ({ text })) : [{ text: '没有匹配。', tone: 'dim' }] };
+      return { lines: hits.length ? hits.map((text) => ({ text: displayPath(text) })) : [{ text: '没有匹配。', tone: 'dim' }] };
     }
 
     case 'grep': {
-      const recursive = args[0] === '-r';
-      const needle = recursive ? args[1] : args[0];
-      if (!needle) return { lines: [{ text: '用法: grep -r <词> [路径]', tone: 'dim' }] };
-      const base = normalize(recursive ? args[2] ?? '.' : '.', ctx.cwd);
+      const psStyle = flag('pattern') !== undefined;
+      const needle = flag('pattern') ?? positional[0];
+      if (!needle) return { lines: [{ text: '用法: Select-String -Pattern <词> [-Path <路径>]', tone: 'dim' }] };
+      const baseArg = flag('path') ?? (psStyle ? positional[0] : positional[1]) ?? '.';
+      const base = normalize(baseArg, ctx.cwd);
       const node = walk(base);
-      if (!node) return { lines: [{ text: `grep: ${base}: 没有这个目录`, tone: 'err' }] };
-      if (locked(base, ctx.unlocked)) return { lines: [{ text: `grep: ${base}: 权限不足`, tone: 'err' }] };
+      if (!node) return { lines: [{ text: `Select-String : 找不到路径「${baseArg}」`, tone: 'err' }] };
+      if (locked(base, ctx.unlocked)) return { lines: [{ text: `Select-String : ${displayPath(base)} 权限不足`, tone: 'err' }] };
       const hits: OutputLine[] = [];
       const scan = (n: Node, p: string) => {
         if (locked(p, ctx.unlocked)) return;
@@ -327,12 +389,13 @@ export function runCommand(raw: string, ctx: TerminalContext): CommandResult {
     }
 
     case 'unlock': {
-      if (!args[0]) return { lines: [{ text: '用法: unlock <授权码>', tone: 'dim' }] };
-      if (args[0] === AUTHORIZATION_CODE) {
+      const code = flag('code') ?? positional[0];
+      if (!code) return { lines: [{ text: '用法: Unlock-Archive -Code <授权码>', tone: 'dim' }] };
+      if (code === AUTHORIZATION_CODE) {
         return {
           lines: [
             { text: '授权通过。密封档案已挂载。', tone: 'ok' },
-            { text: '路径：/sealed/diary', tone: 'dim' },
+            { text: `路径：${displayPath('/sealed')}`, tone: 'dim' },
           ],
           unlocked: true,
         };
@@ -373,13 +436,13 @@ export function runCommand(raw: string, ctx: TerminalContext): CommandResult {
       return { lines: [{ text: ctx.room?.date ?? '3088', tone: 'plain' }] };
 
     case 'whoami':
-      return { lines: [{ text: 'visitor', tone: 'plain' }, { text: '权限：只读（除非你知道授权码）', tone: 'dim' }] };
+      return { lines: [{ text: 'SECTOR07\\visitor', tone: 'plain' }, { text: '权限：只读（除非你知道授权码）', tone: 'dim' }] };
 
     case 'uname':
-      return { lines: [{ text: 'Sector07-OS 3.088 · caretaker build', tone: 'plain' }] };
+      return { lines: [{ text: 'Windows PowerShell 5.1 · Sector07 build 3088', tone: 'plain' }] };
 
     case 'history':
-      return { lines: [{ text: '历史记录在终端上方，用 ↑ ↓ 翻。', tone: 'dim' }] };
+      return { lines: [{ text: '用 ↑ ↓ 翻历史，Tab 补全。', tone: 'dim' }] };
 
     case 'echo':
       return { lines: [{ text: args.join(' ') }] };
@@ -388,22 +451,36 @@ export function runCommand(raw: string, ctx: TerminalContext): CommandResult {
       return { lines: [{ text: '运行入口在编辑器里，这里跑不了。', tone: 'warn' }] };
 
     default:
-      return { lines: [{ text: `${cmd}: 命令不存在。输入 help 看看。`, tone: 'err' }] };
+      return { lines: [{ text: `${cmd}: 无法识别 cmdlet。输入 Get-Help 看看。`, tone: 'err' }] };
   }
 }
 
-const COMMANDS = ['help', 'ls', 'cd', 'pwd', 'cat', 'find', 'grep', 'tree', 'unlock', 'power', 'boat', 'p9', 'date', 'whoami', 'uname', 'history', 'clear', 'echo', 'run'];
+/** 补全时先给规范 cmdlet 的大小写，再给别名 */
+const CMDLET_NAMES = [
+  'Get-Help', 'Get-ChildItem', 'Set-Location', 'Get-Location', 'Get-Content',
+  'Select-String', 'tree', 'Unlock-Archive', 'Get-Power', 'Get-Boat', 'Get-P9',
+  'Get-Date', 'whoami', 'Get-Host', 'Get-History', 'Clear-Host', 'Write-Output',
+];
+const seenCommands = new Set<string>();
+const COMMANDS = [...CMDLET_NAMES, ...Object.keys(ALIASES)].filter((name) => {
+  const key = name.toLowerCase();
+  if (seenCommands.has(key)) return false;
+  seenCommands.add(key);
+  return true;
+});
 
-/** Tab 补全：命令名或当前目录下的文件名 */
+/** Tab 补全：cmdlet 名或当前目录下的文件名 */
 export function complete(input: string, ctx: TerminalContext): string | null {
   const value = input;
   if (!value.trim()) return null;
   const parts = value.split(/\s+/);
   if (parts.length === 1) {
-    const hits = COMMANDS.filter((c) => c.startsWith(parts[0]));
+    const hits = COMMANDS.filter((c) => c.toLowerCase().startsWith(parts[0].toLowerCase()));
     return hits.length === 1 ? `${hits[0]} ` : null;
   }
-  const last = parts[parts.length - 1];
+  const rawLast = parts[parts.length - 1];
+  const separator = rawLast.includes('\\') ? '\\' : '/';
+  const last = rawLast.replace(/\\/g, '/');
   const slash = last.lastIndexOf('/');
   const dirPart = slash >= 0 ? last.slice(0, slash + 1) : '';
   const prefix = slash >= 0 ? last.slice(slash + 1) : last;
@@ -411,11 +488,11 @@ export function complete(input: string, ctx: TerminalContext): string | null {
   if (locked(basePath, ctx.unlocked)) return null;
   const node = walk(basePath);
   if (!node || node.type !== 'dir') return null;
-  const hits = Object.keys(node.children).filter((name) => name.startsWith(prefix));
+  const hits = Object.keys(node.children).filter((name) => name.toLowerCase().startsWith(prefix.toLowerCase()));
   if (hits.length !== 1) return null;
   const hit = hits[0];
   const isDir = node.children[hit].type === 'dir';
-  parts[parts.length - 1] = `${dirPart}${hit}${isDir ? '/' : ''}`;
+  parts[parts.length - 1] = `${dirPart}${hit}${isDir ? '/' : ''}`.replace(/\//g, separator);
   return parts.join(' ');
 }
 

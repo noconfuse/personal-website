@@ -125,6 +125,10 @@ export type RoomScene = {
   setHover: (id: HotspotId | null) => void;
   /** 铁皮箱被打开后，箱盖要抬起来 */
   setBoxOpen: (open: boolean) => void;
+  /** 最上面那根钢梁下面的暗格：盖板被撬开之后要留着开着的样 */
+  setCacheOpen: (open: boolean) => void;
+  /** 窗台铁罐里的种子：0 还没种，1 出芽，2 长叶，3 长高 */
+  setPlantStage: (stage: number) => void;
   /** 陪护机主动说话时，胸口核心会加速 */
   setRobotActive: (active: boolean) => void;
   /** 机器人身上的电源开关：关掉时胸口是暗的 */
@@ -226,6 +230,12 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   // 桌上的旧机器：默认是开着的（屏幕亮着），关机后要真的黑下去
   let computerOn = true;
   let lidAngle = 0;
+  // 暗格盖板、窗台那罐东西：都靠每帧缓动，别瞬移
+  let cacheOpen = false;
+  let cacheAngle = 0;
+  let plantStage = 0;
+  let plantGrow = 0;
+  let plantInit = false;
   // 终端控制用的状态；每帧向这些目标值缓动，避免瞬移
   let robotTargetX = -1.95;
   let robotTargetZ = -1.85;
@@ -693,6 +703,30 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   at(paperStack, -0.62, 0.8, -2.3);
   desk.add(paperStack);
 
+  // 桌角的小相框：用的是真的图片文件，不是画在 canvas 上的假照片
+  const photoTex = new THREE.TextureLoader().load('/room/photo-2028-thumb.jpg');
+  photoTex.colorSpace = THREE.SRGBColorSpace;
+  photoTex.anisotropy = 4;
+  // 整只相框斜靠在显示器左侧，正面朝着屋里：平放在桌上会被桌沿和纸堆挡住
+  const photoFrame = new THREE.Group();
+  const frameBack = box(0.2, 0.18, 0.012, MAT.woodDark);
+  photoFrame.add(at(frameBack, 0, 0, 0));
+  const frameMat = box(0.174, 0.154, 0.002, new THREE.MeshStandardMaterial({ color: 0xd8d0b9, roughness: 0.98 }));
+  photoFrame.add(at(frameMat, 0, 0, 0.008));
+  const photoFace = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.15, 0.132),
+    new THREE.MeshStandardMaterial({ map: photoTex, color: 0xc9c5b6, roughness: 0.94, metalness: 0, side: THREE.DoubleSide }),
+  );
+  photoFrame.add(at(photoFace, 0, 0, 0.01));
+  for (const [w, h, x, y] of [
+    [0.2, 0.014, 0, 0.083], [0.2, 0.014, 0, -0.083],
+    [0.014, 0.152, -0.093, 0], [0.014, 0.152, 0.093, 0],
+  ] as const) {
+    photoFrame.add(at(box(w, h, 0.018, MAT.wood), x, y, 0.011));
+  }
+  photoFrame.rotation.x = -0.35;
+  desk.add(at(photoFrame, -0.48, 0.89, -2.045));
+
   // 一只搪瓷杯
   const cup = cyl(0.045, 0.038, 0.1, MAT.metal, 14);
   at(cup, -0.2, 0.83, -2.02);
@@ -710,6 +744,8 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   at(sprout, 0.42, 0.86, -2.04);
   sprout.scale.set(1, 0.7, 1);
   desk.add(sprout);
+
+  register('photo', desk, [-0.48, 0.89, -2.04], [0.28, 0.26, 0.2]);
 
   shade(desk, true, true);
   scene.add(desk);
@@ -1452,15 +1488,74 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   at(handle, 2.5, 1.0, -2.44);
   handle.rotation.z = Math.PI / 2;
   door.add(handle);
+
+  /* ---- 最上面那根钢梁下面的一道缝：主人把家底藏在门板里 ---- */
+
+  // 偏门轴那一侧：中间那块正好被梯子挡着，人根本看不见也够不到
+  const cacheGroup = new THREE.Group();
+  at(cacheGroup, 1.93, 1.34, -2.5);
+  // 里面是空的，所以画成一块黑：撬开之后才看得见东西
+  // 黑洞比盖板四周各大出 3.5 公分，留出一圈真正的暗缝——远看也要认得出这里有块板
+  const cacheHollow = box(0.51, 0.33, 0.02, new THREE.MeshStandardMaterial({ color: 0x08090a, roughness: 1, metalness: 0 }));
+  at(cacheHollow, 0, 0, -0.017);
+  cacheGroup.add(cacheHollow);
+  // 缝里的漆早掉光了，露出来的铁比门板亮：上下各一条窄边，缝才不是一条糊在暗处的黑线
+  const cacheEdgeMat = new THREE.MeshStandardMaterial({ color: 0x9a8763, roughness: 0.5, metalness: 0.4 });
+  for (const dy of [-0.168, 0.168]) {
+    const edge = box(0.51, 0.008, 0.01, cacheEdgeMat);
+    at(edge, 0, dy, -0.004);
+    cacheGroup.add(edge);
+  }
+  // 里面垫着油布：东西本身在面板里给你看，这里只留那块布
+  const cacheCloth = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.38, 0.2),
+    // 凹槽里没有直射光，只靠自发光抬一点点，撬开之后才看得见那块布
+    new THREE.MeshStandardMaterial({ color: 0x9d8a62, roughness: 0.95, metalness: 0.02, emissive: 0x39301f, emissiveIntensity: 0.26 }),
+  );
+  at(cacheCloth, 0, 0, -0.004);
+  cacheGroup.add(cacheCloth);
+  // 盖板：绕左边那条合页往外掀，撬开之后就一直是开着的
+  const cacheLidPivot = new THREE.Group();
+  cacheLidPivot.position.set(-0.22, 0, 0);
+  cacheGroup.add(cacheLidPivot);
+  const cacheLid = box(0.44, 0.26, 0.012, doorMat);
+  at(cacheLid, 0.22, 0, 0);
+  cacheLidPivot.add(cacheLid);
+  // 盖板右边缘被撬过：一个小缺口，旁边两道划痕。有人试过，只是没打开
+  const cachePryMat = new THREE.MeshStandardMaterial({ color: 0x1a140f, roughness: 1, metalness: 0.1 });
+  const cachePry = box(0.03, 0.048, 0.014, cachePryMat);
+  at(cachePry, 0.436, 0, -0.002);
+  cacheLidPivot.add(cachePry);
+  for (const scratchSpec of [{ y: 0.042, r: 0.68 }, { y: -0.036, r: 0.52 }]) {
+    const scratch = box(0.08, 0.005, 0.004, cacheEdgeMat);
+    at(scratch, 0.272, scratchSpec.y, -0.008);
+    scratch.rotation.z = scratchSpec.r;
+    cacheGroup.add(scratch);
+  }
+  // 锁孔：一块比门板亮的旧铁片，中间钻了个眼。缝再暗，这一点亮也最容易先被看见
+  const cacheKeyPlate = box(0.07, 0.09, 0.006, cacheEdgeMat);
+  at(cacheKeyPlate, 0.22, 0, 0.004);
+  cacheLidPivot.add(cacheKeyPlate);
+  const cacheKeyHoleMat = new THREE.MeshStandardMaterial({ color: 0x060606, roughness: 1 });
+  const cacheKeyHole = cyl(0.012, 0.012, 0.002, cacheKeyHoleMat, 14);
+  at(cacheKeyHole, 0.22, 0.006, 0.0075);
+  cacheKeyHole.rotation.x = Math.PI / 2;
+  cacheLidPivot.add(cacheKeyHole);
+  const cacheKeySlot = box(0.007, 0.026, 0.002, cacheKeyHoleMat);
+  at(cacheKeySlot, 0.22, -0.012, 0.0075);
+  cacheLidPivot.add(cacheKeySlot);
+  shade(cacheGroup, true, true);
+  door.add(cacheGroup);
+  // 门上的告示挪到把手那一侧：原来那张正好压在暗格上
   const noticeSheet = new THREE.Mesh(new THREE.PlaneGeometry(0.26, 0.36), MAT.paper);
-  at(noticeSheet, 1.92, 1.5, -2.5);
+  at(noticeSheet, 2.4, 1.5, -2.5);
   noticeSheet.rotation.z = -0.06;
   door.add(noticeSheet);
   const noticeFace = new THREE.Mesh(
     new THREE.PlaneGeometry(0.26, 0.36),
     new THREE.MeshStandardMaterial({ map: canvasTex(canvases.doorNotice), roughness: 1, metalness: 0 }),
   );
-  at(noticeFace, 1.92, 1.5, -2.495);
+  at(noticeFace, 2.4, 1.5, -2.495);
   noticeFace.rotation.z = -0.06;
   door.add(noticeFace);
   shade(door, true, true);
@@ -1491,6 +1586,8 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   register('breaker', breaker, [0, 0, 0.08], [0.62, 0.84, 0.26]);
 
   register('door', door, [2.15, 1.05, -2.45], [1.3, 2.1, 0.45]);
+  // 暗格的拾取盒比门小得多，就近命中时会优先选中它
+  register('cache', door, [1.93, 1.34, -2.49], [0.58, 0.42, 0.2]);
 
   /* ---- 门左侧框：水退后刻下的一道道线 ---- */
   const floodMarkMat = glowMaterial('floodMark', {
@@ -1552,6 +1649,43 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   scene.add(windowGroup);
 
   register('window', windowGroup, [-2.05, 1.82, -2.5], [1.1, 1.0, 0.5]);
+
+  /* ---- 窗台：一只旧铁罐，里面是去年干掉的土 ---- */
+
+  const sill = new THREE.Group();
+  const sillBoard = box(1.04, 0.045, 0.2, windowFrameMat);
+  at(sillBoard, -2.05, 1.4, -2.44);
+  sill.add(sillBoard);
+  const potMat = new THREE.MeshStandardMaterial({ color: 0x6b5943, roughness: 0.92, metalness: 0.22 });
+  const sillPot = cyl(0.078, 0.064, 0.2, potMat, 14);
+  at(sillPot, -1.78, 1.52, -2.4);
+  sill.add(sillPot);
+  const soil = cyl(0.068, 0.068, 0.018, new THREE.MeshStandardMaterial({ color: 0x2b2219, roughness: 1 }), 14);
+  at(soil, -1.78, 1.61, -2.4);
+  sill.add(soil);
+  // 芽：种下去之后一节一节长，种之前一直缩在土里
+  const plantStem = cyl(0.005, 0.008, 0.18, new THREE.MeshStandardMaterial({ color: 0x5d7843, roughness: 0.82 }), 6);
+  at(plantStem, -1.78, 1.72, -2.4);
+  plantStem.visible = false;
+  sill.add(plantStem);
+  const plantLeaves: THREE.Mesh[] = [];
+  const leafMat = new THREE.MeshStandardMaterial({ color: 0x6f8f4c, roughness: 0.76, side: THREE.DoubleSide });
+  for (let i = 0; i < 4; i++) {
+    const geometry = new THREE.PlaneGeometry(0.078, 0.036);
+    geometry.translate(0.039, 0, 0);
+    const leaf = new THREE.Mesh(geometry, leafMat);
+    at(leaf, -1.78, 1.66 + i * 0.03, -2.4);
+    leaf.rotation.y = (i - 1.5) * 0.9;
+    leaf.rotation.x = -0.3;
+    leaf.rotation.z = 0.35;
+    leaf.visible = false;
+    leaf.scale.setScalar(0.002);
+    sill.add(leaf);
+    plantLeaves.push(leaf);
+  }
+  shade(sill, true, true);
+  scene.add(sill);
+  register('sill', sill, [-1.78, 1.54, -2.4], [0.26, 0.36, 0.24]);
 
   /* ---- 地上的零碎 ---- */
 
@@ -1826,6 +1960,24 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
     lidPivot.rotation.x = lidAngle;
     if (lidDelta > 0.003 || lidDelta < -0.003) keyLight.shadow.needsUpdate = true;
 
+    // 门后暗格的盖板：撬开就往外掀起，之后一直开着
+    const cacheTarget = cacheOpen ? -2.1 : 0;
+    const cacheDelta = cacheTarget - cacheAngle;
+    cacheAngle += cacheDelta * Math.min(1, dt * 4.5);
+    cacheLidPivot.rotation.y = cacheAngle;
+
+    // 窗台那株：按屋里的日子一档一档长，缓着长上来，不是跳变
+    plantGrow += (plantStage - plantGrow) * Math.min(1, dt * 1.4);
+    const stemRatio = Math.max(0, Math.min(1, plantGrow));
+    plantStem.visible = stemRatio > 0.04;
+    plantStem.scale.y = Math.max(0.002, stemRatio);
+    plantStem.position.y = 1.62 + 0.09 * stemRatio;
+    plantLeaves.forEach((leaf, index) => {
+      const leafGrow = Math.max(0, Math.min(1, plantGrow - 1.2 - index * 0.55));
+      leaf.visible = leafGrow > 0.04;
+      leaf.scale.setScalar(0.002 + leafGrow * 0.998);
+    });
+
     // 尘埃
     const positions = dustGeometry.getAttribute('position') as THREE.BufferAttribute;
     const array = positions.array as Float32Array;
@@ -1852,6 +2004,19 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   function setBoxOpen(open: boolean) {
     boxOpen = open;
     boxContents.visible = open;
+  }
+
+  function setCacheOpen(open: boolean) {
+    cacheOpen = open;
+  }
+
+  function setPlantStage(stage: number) {
+    plantStage = Math.max(0, Math.min(3, stage));
+    // 第一次同步（场景刚建好）直接到位：刷新回来不该看它重新长一遍
+    if (!plantInit) {
+      plantInit = true;
+      plantGrow = plantStage;
+    }
   }
 
   function setRobotActive(active: boolean) {
@@ -2091,11 +2256,13 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   }
 
   return {
-    scene, hotspots, update, setHover, setBoxOpen, setRobotActive, setRobotPowered, setBlackout, setComputerOn,
+    scene, hotspots, update, setHover, setBoxOpen, setCacheOpen, setPlantStage, setRobotActive, setRobotPowered, setBlackout, setComputerOn,
     musicAnchor: computer, control,
     custom: {
       apply: (result) => {
-        objectLayer.apply(result);
+        // attach 的物件挂到节点本体下（局部坐标、跟随转向）；节点对象在 editableParts 里有引用
+        const resolveAnchor = (id: string): THREE.Object3D | null => editableParts.get(id)?.objects[0] ?? null;
+        objectLayer.apply(result, resolveAnchor);
         applyNodeEdits(result.nodes ?? []);
         applyMood(result.mood ?? 'default');
       },
