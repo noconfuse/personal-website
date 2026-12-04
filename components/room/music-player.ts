@@ -5,8 +5,10 @@
  * 模块顶层不触碰 window，服务端调用安全。
  */
 import { useSyncExternalStore } from 'react';
+import { fetchFeedTracks, type FeedFetchResult, type FeedTrack } from './music-feeds';
 
-export type MusicTrack = { src: string; title: string; artist?: string };
+/** feed 是订阅名；本地曲目没有这个字段 */
+export type MusicTrack = { src: string; title: string; artist?: string; feed?: string };
 
 /** 场景侧提供的接入点：把音频元素挂到电脑的 PositionalAudio 上 */
 export type MusicSink = {
@@ -41,6 +43,10 @@ let state: MusicState = SERVER_STATE;
 const listeners = new Set<() => void>();
 let audio: HTMLAudioElement | null = null;
 let loadPromise: Promise<void> | null = null;
+/** 本地曲库和用户 RSS 订阅分开存，合并时按 src 去重 */
+let baseTracks: MusicTrack[] = [];
+let feedTracks: FeedTrack[] = [];
+let feedRefresh: Promise<FeedFetchResult> | null = null;
 /** 连续放不出来的曲目数：用来判断是单曲坏了，还是整张清单都不对 */
 let failStreak = 0;
 /** 音量只读一次盘，之后以内存值为准 */
@@ -68,6 +74,18 @@ function loadVolume(): void {
 function commit(patch: Partial<MusicState>): void {
   state = { ...state, ...patch };
   listeners.forEach((listener) => listener());
+}
+
+/** 本地曲目在前，订阅曲目在后；同一个音频地址只留一条 */
+function mergeTracks(): MusicTrack[] {
+  const seen = new Set<string>();
+  const merged: MusicTrack[] = [];
+  for (const track of [...baseTracks, ...feedTracks]) {
+    if (!track.src || seen.has(track.src)) continue;
+    seen.add(track.src);
+    merged.push(track);
+  }
+  return merged;
 }
 
 function normalizeTracks(input: unknown): MusicTrack[] {
@@ -124,7 +142,7 @@ function setSource(index: number): void {
   el.load();
 }
 
-/** 首次打开播放器时读清单；重复调用复用同一个 Promise */
+/** 首次打开播放器时读清单：先出本地曲目，订阅曲目到了再补进去 */
 export function loadTracks(): Promise<void> {
   if (loadPromise) return loadPromise;
   // 音量偏好跟着清单一起读，播放器还没造出来时面板也能显示对的刻度
@@ -133,12 +151,34 @@ export function loadTracks(): Promise<void> {
     try {
       const response = await fetch('/music/tracks.json');
       const data = response.ok ? await response.json() : null;
-      commit({ tracks: normalizeTracks(data) });
+      baseTracks = normalizeTracks(data);
     } catch {
-      commit({ tracks: [] });
+      baseTracks = [];
     }
+    commit({ tracks: mergeTracks(), index: 0 });
+    await refreshFeedTracks();
   })();
   return loadPromise;
+}
+
+/** 添加/移除订阅后重新合并歌单，失败原因交回 UI 显示 */
+export function refreshFeedTracks(): Promise<FeedFetchResult> {
+  if (feedRefresh) return feedRefresh;
+  feedRefresh = (async () => {
+    try {
+      const result = await fetchFeedTracks();
+      feedTracks = result.tracks;
+      const merged = mergeTracks();
+      commit({ tracks: merged, index: Math.min(state.index, Math.max(0, merged.length - 1)) });
+      return result;
+    } catch {
+      const result: FeedFetchResult = { tracks: feedTracks, failures: [{ url: '', message: '读取订阅失败' }] };
+      return result;
+    } finally {
+      feedRefresh = null;
+    }
+  })();
+  return feedRefresh;
 }
 
 export function play(index?: number): void {
@@ -300,6 +340,8 @@ export function disposeMusic(): void {
     audio = null;
   }
   loadPromise = null;
+  baseTracks = [];
+  feedTracks = [];
   failStreak = 0;
   // 音量是用户偏好，离开房间时留着；下次 ensureAudio 再从盘里读回来
   const volume = state.volume;

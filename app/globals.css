@@ -745,6 +745,24 @@ html[data-room='on'] .chat-fab-wrap{z-index:260}
 .win-music-eq b:nth-child(3){height:60%;animation-delay:.4s}
 @keyframes room-eq{0%,100%{transform:scaleY(.4)}50%{transform:scaleY(1)}}
 @keyframes room-spin{to{transform:rotate(360deg)}}
+.win-music-head-actions{display:flex;align-items:center;gap:12px}
+.win-music-list .win-music-head-actions button{width:auto;padding:3px 8px;border:1px solid rgba(127,227,192,.24);border-radius:3px;background:rgba(127,227,192,.05);color:#7fe3c0;font:600 9px/1.4 var(--mono);letter-spacing:.06em}
+.win-music-list .win-music-head-actions button:hover{background:rgba(127,227,192,.14)}
+.win-music-list .win-music-feeds{flex:0 0 auto;margin:0 4px 8px;padding:10px;border:1px solid rgba(127,227,192,.16);border-radius:5px;background:rgba(6,14,17,.6)}
+.win-music-feed-add{display:flex;gap:6px}
+.win-music-feeds input{flex:1;min-width:0;padding:6px 8px;border:1px solid rgba(127,227,192,.22);border-radius:3px;background:rgba(255,255,255,.04);color:#e6f2ee;font:400 11px/1.4 "Segoe UI",system-ui,sans-serif;outline:0}
+.win-music-feeds input:focus{border-color:rgba(127,227,192,.55)}
+.win-music-feeds input::placeholder{color:#56706c}
+.win-music-list .win-music-feeds button{width:auto;padding:5px 9px;border:1px solid rgba(127,227,192,.28);border-radius:3px;background:rgba(127,227,192,.09);color:#bfeeda;font:600 10px/1.4 "Segoe UI",system-ui,sans-serif;white-space:nowrap}
+.win-music-list .win-music-feeds button:hover:not(:disabled){background:rgba(127,227,192,.18)}
+.win-music-list .win-music-feeds button:disabled{opacity:.45;cursor:not-allowed}
+.win-music-feed-list{max-height:96px;margin:9px 0 0;padding:0;list-style:none;overflow-y:auto}
+.win-music-list .win-music-feed-list li+li{margin-top:4px}
+.win-music-feed-list li{display:flex;align-items:center;gap:8px;margin-top:4px}
+.win-music-feed-list li span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#9db8b2;font:400 10.5px/1.5 "Segoe UI",system-ui,sans-serif}
+.win-music-feed-tip{margin:9px 0 0;color:#6f8a85;font:400 10.5px/1.5 "Segoe UI",system-ui,sans-serif}
+.win-music-feed-foot{display:flex;align-items:center;gap:10px;margin-top:8px}
+.win-music-feed-note{flex:1;min-width:0;color:#7f9a96;font:400 10px/1.5 "Segoe UI",system-ui,sans-serif}
 
 @media(max-width:760px){
   .wrap{padding:0 20px}

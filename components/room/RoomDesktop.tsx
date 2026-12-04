@@ -15,6 +15,7 @@ import {
   pause as pauseMusic,
   play as playMusic,
   prev as prevTrack,
+  refreshFeedTracks,
   restoreTrack,
   seek as seekMusic,
   setMuted as setMusicMuted,
@@ -22,6 +23,7 @@ import {
   toggle as togglePlayback,
   useMusic,
 } from './music-player';
+import { addFeed, removeFeed, useFeeds } from './music-feeds';
 import type { RoomState, BoatChoice } from './room-state';
 import { POWER_CRITICAL, applyBoatChoice, canOperateRobot, markDiscovered, recordWork } from './room-state';
 import { parseArticle } from './article';
@@ -176,6 +178,19 @@ const uiText = {
     musicEmpty: '这台机器里没有留下音频。',
     musicFail: '这段音频放不出来。',
     musicPlaylist: '播放列表',
+    musicFeeds: 'RSS 订阅',
+    musicFeedPlaceholder: '粘贴播客 / 音乐 RSS 地址',
+    musicFeedAdd: '添加',
+    musicFeedBusy: '读取中',
+    musicFeedRemove: '移除',
+    musicFeedRefresh: '重新读取',
+    musicFeedTip: '订阅只存在这台机器上；音频直接来自你填的 RSS。',
+    musicFeedFound: '已加入订阅，找到 {n} 首。',
+    musicFeedNoTracks: '这个订阅里没有可播放的音频。',
+    musicFeedPartial: '部分订阅没读出来：{msg}',
+    musicFeedScheme: '只支持 http / https 地址。',
+    musicFeedRemoved: '已移除订阅。',
+    musicFeedFail: '订阅读取失败。',
     musicNowPlaying: 'NOW PLAYING',
     closeFile: '关闭文件',
     noFileOpen: '没有打开的文件。',
@@ -211,6 +226,19 @@ const uiText = {
     musicEmpty: 'No audio left on this machine.',
     musicFail: 'This track won’t play.',
     musicPlaylist: 'Playlist',
+    musicFeeds: 'RSS feeds',
+    musicFeedPlaceholder: 'Paste a podcast or music RSS URL',
+    musicFeedAdd: 'Add',
+    musicFeedBusy: 'Loading',
+    musicFeedRemove: 'Remove',
+    musicFeedRefresh: 'Reload',
+    musicFeedTip: 'Subscriptions stay on this device; audio streams straight from the feed you entered.',
+    musicFeedFound: 'Subscribed. Found {n} tracks.',
+    musicFeedNoTracks: 'No playable audio in this feed.',
+    musicFeedPartial: 'Some feeds failed: {msg}',
+    musicFeedScheme: 'Only http / https URLs are supported.',
+    musicFeedRemoved: 'Subscription removed.',
+    musicFeedFail: 'Could not load the feed.',
     musicNowPlaying: 'NOW PLAYING',
     closeFile: 'Close file',
     noFileOpen: 'No file open.',
@@ -530,6 +558,11 @@ export default function RoomDesktop({
   // 音乐状态在房间级播放器里，桌面只是它的一个界面
   const music = useMusic();
   const { tracks, index: trackIndex, playing: musicOn, time: audioTime, duration: audioDuration } = music;
+  const feeds = useFeeds();
+  const [showFeeds, setShowFeeds] = useState(false);
+  const [feedInput, setFeedInput] = useState('');
+  const [feedBusy, setFeedBusy] = useState(false);
+  const [feedNote, setFeedNote] = useState('');
   // 这台机器有自己的电芯，和屋里的电不是一个账本
   const computerPower = useComputerPower();
   const link = usePcLink();
@@ -837,6 +870,66 @@ export default function RoomDesktop({
     }
     drainComputer(0.3);
     playMusic();
+  };
+
+  const noteFromFeeds = (result: Awaited<ReturnType<typeof refreshFeedTracks>>) => {
+    if (result.failures.length) {
+      setFeedNote(t.musicFeedPartial.replace('{msg}', result.failures[0].message));
+    } else if (result.tracks.length) {
+      setFeedNote(t.musicFeedFound.replace('{n}', String(result.tracks.length)));
+    } else {
+      setFeedNote(t.musicFeedNoTracks);
+    }
+  };
+
+  const submitFeed = async () => {
+    const url = feedInput.trim();
+    if (!url) return;
+    if (!/^https?:\/\//i.test(url)) {
+      setFeedNote(t.musicFeedScheme);
+      return;
+    }
+    setFeedBusy(true);
+    setFeedNote('');
+    try {
+      addFeed(url);
+      setFeedInput('');
+      const result = await refreshFeedTracks();
+      const failed = result.failures.find((failure) => failure.url === url);
+      if (failed) {
+        // 服务端说这个地址不可用，就别把它留在订阅列表里反复失败
+        removeFeed(url);
+        setFeedNote(failed.message);
+        await refreshFeedTracks();
+      } else {
+        noteFromFeeds(result);
+      }
+    } catch (error) {
+      setFeedNote(error instanceof Error ? error.message : t.musicFeedFail);
+    } finally {
+      setFeedBusy(false);
+    }
+  };
+
+  const deleteFeed = async (url: string) => {
+    removeFeed(url);
+    setFeedNote(t.musicFeedRemoved);
+    setFeedBusy(true);
+    try {
+      await refreshFeedTracks();
+    } finally {
+      setFeedBusy(false);
+    }
+  };
+
+  const reloadFeeds = async () => {
+    setFeedBusy(true);
+    setFeedNote('');
+    try {
+      noteFromFeeds(await refreshFeedTracks());
+    } finally {
+      setFeedBusy(false);
+    }
   };
 
   useEffect(() => {
@@ -1550,8 +1643,48 @@ export default function RoomDesktop({
       <div className="win-music-list">
         <div className="win-music-list-head">
           <span>{t.musicPlaylist}</span>
-          <em>{tracks.length}</em>
+          <span className="win-music-head-actions">
+            <button type="button" onClick={() => setShowFeeds((value) => !value)}>
+              {t.musicFeeds}{feeds.length ? ` ${feeds.length}` : ''}
+            </button>
+            <em>{tracks.length}</em>
+          </span>
         </div>
+        {showFeeds && (
+          <div className="win-music-feeds">
+            <div className="win-music-feed-add">
+              <input
+                type="url"
+                value={feedInput}
+                placeholder={t.musicFeedPlaceholder}
+                aria-label={t.musicFeeds}
+                onChange={(event) => setFeedInput(event.target.value)}
+                onKeyDown={(event) => { if (event.key === 'Enter') void submitFeed(); }}
+              />
+              <button type="button" disabled={feedBusy || !feedInput.trim()} onClick={() => void submitFeed()}>
+                {feedBusy ? t.musicFeedBusy : t.musicFeedAdd}
+              </button>
+            </div>
+            {feeds.length ? (
+              <ul className="win-music-feed-list">
+                {feeds.map((feed) => (
+                  <li key={feed.url}>
+                    <span title={feed.url}>{feed.title || feed.url}</span>
+                    <button type="button" onClick={() => void deleteFeed(feed.url)}>{t.musicFeedRemove}</button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="win-music-feed-tip">{t.musicFeedTip}</p>
+            )}
+            <div className="win-music-feed-foot">
+              {feeds.length ? (
+                <button type="button" disabled={feedBusy} onClick={() => void reloadFeeds()}>{t.musicFeedRefresh}</button>
+              ) : <span />}
+              {feedNote && <span className="win-music-feed-note">{feedNote}</span>}
+            </div>
+          </div>
+        )}
         {tracks.length === 0 ? (
           <div className="win-music-empty">{t.musicEmpty}</div>
         ) : (
@@ -1566,7 +1699,7 @@ export default function RoomDesktop({
                     </span>
                     <span className="win-music-meta">
                       <strong>{track.title}</strong>
-                      <em>{track.artist ?? t.musicUnknownArtist}</em>
+                      <em>{track.artist ?? t.musicUnknownArtist}{track.feed ? ` · ${track.feed}` : ''}</em>
                     </span>
                   </button>
                 </li>
