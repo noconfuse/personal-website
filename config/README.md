@@ -53,10 +53,10 @@
 
 ## 「和我聊」对话
 
-对话有两种人格，由入口决定：
+对话配置有两种人格，目前只有陪护机 P-9 对外开放：
 
-- **站长本人**（内页右下角悬浮窗）：`config/site.ts` 的 `ai.soul` / `ai.greeting` / `ai.suggestions`，人格养分来自 `lib/ai.ts` 里的访谈与内容目录。
-- **陪护机 P-9**（房间里点「和它说说话」）：`ai.robotSoul` / `ai.robotGreeting` / `ai.robotSuggestions`，主人是鹿码人；通过 `luma:chat-open` 事件的 `detail.persona = 'robot'` 唤起。P-9 不调用作品/文章工具。
+- **站长本人**（配置保留，暂无入口）：`config/site.ts` 的 `ai.soul` / `ai.greeting` / `ai.suggestions`，人格养分来自 `lib/ai.ts` 里的访谈与内容目录。2026-12-05 移除了内页右下角悬浮窗。
+- **陪护机 P-9**（唯一入口，房间里点「和它说说话」）：`ai.robotSoul` / `ai.robotGreeting` / `ai.robotSuggestions`，主人是鹿码人；通过 `luma:chat-open` 事件的 `detail.persona = 'robot'` 唤起。P-9 不调用作品/文章工具。
 
 - **API**：`app/api/me/route.ts` 是流式代理，Key 通过环境变量 `DEEPSEEK_API_KEY` 注入；请求体带 `persona`、`locale`，P-9 还会带当前 `room` 屋内读数。
 - **语音**：`app/api/tts/route.ts` 按 FreeTTS（`FREETTS_API_KEY`，可选 `FREETTS_VOICE`）→ Inworld（`INWORLD_API_KEY`，可选 `INWORLD_VOICE_ID`）→ Google Cloud 顺序尝试（Google 仅适合已开 billing 的用户）；都没配置时返回 503，前端保持静音——不再回退浏览器系统语音，也不再有预生成音频。已移除 ElevenLabs 和 Azure。相同文本在服务端内存缓存 1 小时，减少免费额度消耗。FreeTTS 免费 key 无需绑卡、底层 Azure Neural 声音，但限 10 次/分钟；Inworld 注册即送每月 70 分钟 TTS、无需绑卡，音色略逊，作为额度兜底。Inworld 必须创建带 TTS scope 的通用 key，Realtime 专用 key 调 TTS 接口会返回 403 `api key does not have required scopes`。Google 的 `$300` 是一次性试用金，不是每日免费。
@@ -68,8 +68,8 @@
 
 ## 对话入口
 
-- 内页右下角悬浮窗：`components/AiChatWidget.tsx`（首页自动隐藏，使用站长人格）
-- 房间里的陪护机：`components/room/RoomExperience.tsx` 派发 `luma:chat-open` 并使用 P-9 人格
+- 内页：无聊天入口（2026-12-05 移除右下角悬浮窗，原使用站长人格）。`components/AiChatWidget.tsx` 只在收到事件时才渲染面板。
+- 房间里的陪护机（唯一入口）：`components/room/RoomExperience.tsx` / `RoomDesktop.tsx` 派发 `luma:chat-open`，`AiChatWidget` 承接并使用 P-9 人格。
 
 ## 屋内账本：电力、消耗与船
 

@@ -4,7 +4,7 @@
  * 3088 房间里那台电脑：全屏 Windows 11 风格桌面。
  * 档案在 Edge 风格浏览器里；编辑器、扫雷、音乐是真应用；外部链接也在桌面浏览器窗口打开。
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import type { Locale } from '@/config/site';
 import { getRoomClock, getRoomDate } from './room-date';
 import { complete as completeTerminal, promptPath, runCommand, type OutputLine } from './terminal-fs';
@@ -1599,6 +1599,7 @@ export default function RoomDesktop({
           <p>{currentTrack?.artist ?? t.musicUnknownArtist}</p>
           <div
             className="win-music-progress"
+            data-ready={audioDuration > 0 ? 'true' : 'false'}
             role="slider"
             tabIndex={0}
             aria-label="seek"
@@ -1616,27 +1617,28 @@ export default function RoomDesktop({
             <button type="button" aria-label="previous" onClick={() => prevTrack()}>◀</button>
             <button type="button" className="primary" onClick={toggleMusic}>{musicOn ? t.pause : t.play}</button>
             <button type="button" aria-label="next" onClick={() => nextTrack()}>▶</button>
-          </div>
-          <div className="win-music-volume">
-            <button
-              type="button"
-              className="win-music-vol-btn"
-              aria-label={t.volume}
-              title={t.volume}
-              onClick={() => setMusicVolume(music.volume > 0 ? 0 : 0.7)}
-            >
-              {music.volume === 0 ? '🔇' : music.volume < 0.45 ? '🔉' : '🔊'}
-            </button>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              step={1}
-              value={Math.round(music.volume * 100)}
-              aria-label={t.volume}
-              onChange={(event) => setMusicVolume(Number(event.target.value) / 100)}
-            />
-            <span>{Math.round(music.volume * 100)}%</span>
+            <div className="win-music-volume">
+              <button
+                type="button"
+                className="win-music-vol-btn"
+                aria-label={t.volume}
+                title={t.volume}
+                onClick={() => setMusicVolume(music.volume > 0 ? 0 : 0.7)}
+              >
+                {music.volume === 0 ? '🔇' : music.volume < 0.45 ? '🔉' : '🔊'}
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={1}
+                value={Math.round(music.volume * 100)}
+                aria-label={t.volume}
+                style={{ '--vol': `${Math.round(music.volume * 100)}%` } as CSSProperties}
+                onChange={(event) => setMusicVolume(Number(event.target.value) / 100)}
+              />
+              <span>{Math.round(music.volume * 100)}%</span>
+            </div>
           </div>
         </div>
       </div>
@@ -1772,13 +1774,13 @@ export default function RoomDesktop({
             <button type="button" onClick={() => openApp('music')}><i className="folder-glyph music">♪</i><span>{t.folderMusic}</span></button>
           ) : explorerFolder === 'photos' ? (
             <div className="win-photo-folder">
-              <img className="win-photo-preview" src="/room/photo-2028-thumb.jpg" alt={t.photoAlt} />
+              <img className="win-photo-preview" src="/room/photo-family-thumb.jpg" alt={t.photoAlt} />
               <div className="win-photo-info">
                 <strong>{t.photoName}</strong>
                 <code>{t.photoSize}</code>
               </div>
               <div className="win-photo-actions">
-                <a className="win-photo-btn primary" href="/room/photo-2028.png" download="group_01.png">{t.photoDownload}</a>
+                <a className="win-photo-btn primary" href="/room/photo-family.png" download="group_01.png">{t.photoDownload}</a>
               </div>
             </div>
           ) : explorerFolder === 'archive' ? (

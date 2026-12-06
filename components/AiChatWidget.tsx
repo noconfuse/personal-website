@@ -1,16 +1,13 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { usePathname } from 'next/navigation';
 import ChatPanel from '@/components/ChatPanel';
 import { getSiteConfig, type Locale } from '@/config/site';
 
 export default function AiChatWidget({ locale = 'zh' }: { locale?: Locale }) {
   const [open, setOpen] = useState(false);
-  const [persona, setPersona] = useState<'owner' | 'robot'>('owner');
-  const pathname = usePathname();
-  // 首页是 3D 房间：不常驻悬浮按钮，改由房间里的陪护机唤起
-  const onHomePage = ['/', '/zh', '/en'].includes(pathname);
+  // 内页悬浮入口已移除：现在只有房间里的陪护机通过 luma:chat-open 唤起 P-9
+  const [persona, setPersona] = useState<'owner' | 'robot'>('robot');
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
@@ -22,7 +19,6 @@ export default function AiChatWidget({ locale = 'zh' }: { locale?: Locale }) {
     };
     // 房间里的陪护机通过这个事件唤起对话
     const openChat = (event: Event) => {
-      // 房间里的陪护机唤起时用 P-9 人格，普通入口仍是站长本人
       const detail = (event as CustomEvent<{ persona?: string }>).detail;
       setPersona(detail?.persona === 'robot' ? 'robot' : 'owner');
       setOpen(true);
@@ -54,19 +50,6 @@ export default function AiChatWidget({ locale = 'zh' }: { locale?: Locale }) {
               onClose={() => setOpen(false)}
             />
           </div>
-        )}
-        {!onHomePage && (
-          <button
-            className="chat-fab"
-            type="button"
-            aria-label={locale === 'en' ? 'Chat with LuMaRen' : '和鹿码人聊聊'}
-            onClick={() => {
-              setPersona('owner');
-              setOpen((value) => !value);
-            }}
-          >
-            {open ? '×' : <span className="chat-fab-face">∞</span>}
-          </button>
         )}
       </div>
     </>
