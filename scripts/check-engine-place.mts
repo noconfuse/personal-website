@@ -110,6 +110,36 @@ const at = (r: ReturnType<typeof run>, id: string) => r.objects.find((o) => o.id
   ok('实体没落点仍报错', /没说放哪/.test(msg), msg.slice(0, 40));
 }
 
+// 11 near：相对家具落点——床在画面左外，near bed 要落画面左侧，不能跑正中
+{
+  const r = run(`
+    room.add(room.cone({radiusBottom:0.4, height:1.2}), {id:'bed-tree', near:'bed', side:'front'});
+  `);
+  const tree = r.objects.find((o) => o.id === 'bed-tree');
+  ok('near bed 落点存在', Boolean(tree));
+  ok('near bed 落在画面左侧', Boolean(tree && tree.position[0] < -0.8), tree ? `x=${tree.position[0]}` : '');
+  ok('near bed 不落正中', Boolean(tree && Math.abs(tree.position[0]) > 0.6));
+}
+// 12 near：右侧家具落画面右；near 组共用一根轴
+{
+  const r = run(`
+    const g = room.group({id:'tv-g', near:'tv', side:'front', size:0.9});
+    room.add(room.sphere({radius:0.2}), {group:'tv-g', offset:[0,0.5,0]});
+    room.add(room.sphere({radius:0.1}), {id:'tv-star', near:'tv', side:'front', height:'eye'});
+  `);
+  const g = r.objects.find((o) => o.id === 'tv-g');
+  const star = r.objects.find((o) => o.id === 'tv-star');
+  ok('near tv 落在画面右侧', Boolean(g && g.position[0] > 0.5), g ? `x=${g.position[0]}` : '');
+  ok('near 零件共用水平轴', Boolean(g && star && Math.abs(g.position[0] - star.position[0]) < 0.01 && Math.abs(g.position[2] - star.position[2]) < 0.01));
+}
+// 13 near 背后被拒（视角固定朝前）
+{
+  let msg = '';
+  try { run(`room.add(room.cone({radiusBottom:0.4, height:1.2}), {near:'bed', side:'back'})`); }
+  catch (error) { msg = error instanceof Error ? error.message : String(error); }
+  ok('near back 被拒', /背后|画面外/.test(msg), msg.slice(0, 40));
+}
+
 console.log(`engine-place: ${pass}/${pass + fails.length}`);
 if (fails.length) {
   for (const f of fails) console.log('  失败 →', f);

@@ -316,6 +316,78 @@ export function carrierIndexText(locale: Locale): string {
     : `Carriers for {on:'id'} (bracket = usable face size): ${rows}.\nInteriors for {in:'id'}: ${bags}.`;
 }
 
+/**
+ * 家具在「画面里」的方位——模型看不到画面，这是它回答「床在哪」「电视在哪边」的唯一依据。
+ *
+ * 关键：方位按**画面列**（screenOf().x）算，不按世界坐标。
+ * 床在世界 x=-2.05（左边），但它贴着玩家左后肩、进深只有 0.9 米，
+ * 画面列是 -3.1——根本不在画面里。以前空间表只说「床垫能放 0.78 米」，
+ * 模型就靠猜，把床说成「右手边」。这里把每件家具真实落在画面哪、看不看得见
+ * 直接写出来，让它有事实可依。
+ *
+ * 可见性用家具包围盒的 8 个角判断：只要有一个角进画面就算看得见。
+ */
+type Bearing = { id: string; zh: string; en: string; side: 'left' | 'center' | 'right'; visible: boolean; sx: number; depth: number };
+
+function furnitureBearings(): Bearing[] {
+  const groups = new Map<string, PartDef[]>();
+  for (const part of PARTS) {
+    // 地面、墙、天花板、P-9 不是「家具」，玩家不会问它们在哪一侧
+    if (['floor', 'ceiling', 'wall-back', 'wall-front', 'wall-left', 'wall-right', 'robot'].includes(part.body)) continue;
+    const list = groups.get(part.body) ?? [];
+    list.push(part);
+    groups.set(part.body, list);
+  }
+  const out: Bearing[] = [];
+  for (const [body, parts] of Array.from(groups.entries())) {
+    let sxSum = 0;
+    let depthSum = 0;
+    let samples = 0;
+    let visible = false;
+    let zh = parts[0].zh;
+    let en = parts[0].en;
+    for (const part of parts) {
+      const [cx, cy, cz, w, h, d] = part.box;
+      for (const dx of [-1, 1]) for (const dy of [-1, 1]) for (const dz of [-1, 1]) {
+        const s = screenOf([cx + (dx * w) / 2, cy + (dy * h) / 2, cz + (dz * d) / 2]);
+        if (s.visible) visible = true;
+        if (s.depth > 0.06) { sxSum += s.x; depthSum += s.depth; samples += 1; }
+      }
+      // 整件的名字优先用「床」而不是「床垫」：parts[0] 是床垫时也能叫对
+      if (part.id === body || part.id === `${body}.body`) { zh = part.zh; en = part.en; }
+    }
+    if (!samples) continue;
+    const sx = sxSum / samples;
+    const side = sx < -0.3 ? 'left' : sx > 0.3 ? 'right' : 'center';
+    out.push({ id: body, zh, en, side, visible, sx, depth: depthSum / samples });
+  }
+  return out.sort((a, b) => a.sx - b.sx);
+}
+
+/** 给空间地图用的一行家具方位表 */
+export function furnitureBearingText(locale: Locale): string {
+  const zh = locale === 'zh';
+  const sideZh = { left: '画面左', center: '画面正中', right: '画面右' };
+  const sideEn = { left: 'frame-left', center: 'frame-centre', right: 'frame-right' };
+  const rows = furnitureBearings().map((b) => {
+    const side = zh ? sideZh[b.side] : sideEn[b.side];
+    const seen = b.visible
+      ? (zh ? '玩家看得见' : 'visible')
+      : (zh ? '**画面外·玩家看不见**' : '**off-screen·invisible**');
+    const name = zh ? b.zh : b.en;
+    return zh
+      ? `${name}(${b.id})=${side}·${seen}，离眼约${b.depth.toFixed(1)}米`
+      : `${name}(${b.id})=${side}, ${seen}, ~${b.depth.toFixed(1)}m from eye`;
+  }).join('；');
+  return zh
+    ? `家具在哪（按画面算，不是世界坐标；**这是你说某件家具方位时唯一可信的依据，不许猜**）：${rows}。`
+      + '看不见的家具（床、炉子、架子、铁桶、马桶、木箱）都在玩家身边或身后，玩家说「放到它前面」时它自己是不在画面里的——'
+      + '照实说「那件家具在你看不见的地方」，再问要不要放到画面里靠近它那一侧。'
+    : `Where the furniture is (measured in the frame, not world coords; **the only trustworthy source when you name a piece's position — never guess**): ${rows}.`
+      + ' Furniture marked invisible (bed, stove, shelf, barrel, toilet, crate) sits beside or behind the visitor, out of the frame. '
+      + 'If asked to put something "in front of" one, say plainly that piece is out of view and ask whether to place it on the near side of the frame instead.';
+}
+
 /** 观察者基准的紧凑说明 */
 export function viewText(locale: Locale): string {
   const zh = locale === 'zh';

@@ -283,13 +283,14 @@ export const roomToolDefinitions: ToolDefinition[] = [
 动画：room.animate(id,{type:'float'|'spin'|'pulse'|'flicker'|'sweep',axis,amplitude,speed})；room.keyframes(id,[{t:0,position:[...]},{t:1,position:[...]}]) 做自定义循环轨迹，t 取 0~1。room.mood(name)：default/ktv/night/warm/cold。
 复合场景用组搭：圣诞树 = room.group({on:'floor', at:'front-left', size:1.2}) 起组，再把 cone(树身)/cylinder(树干)/sphere(星星)/小 sphere(彩灯) 用 {group:组id, offset:[...]} 挂上去；雪尘用 particles，节日氛围用 room.mood('warm')。房间本身的固定家具不用重造。**粒子(particles)、灯(light)、聚光灯(spot)是氛围效果，不占空间，不需要 on/in/above/dir，也不查空余空间表——直接 room.add(room.particles({count,spread,...}),{id:'snow'}) 就行；给它们写落点反而会浪费一轮。**
 ${coordHint('zh')}
-放东西只说意图，求解器负责算准并自动避开已占位置——四种写法：
+放东西只说意图，求解器负责算准并自动避开已占位置——五种写法：
 · {on:'载体id', at:'left|right|center|front'} 放到某个面上（桌面、床垫、隔板、箱盖、墙面、头顶…）
 · {in:'部件id'} 塞进内部（桌子底下、铁皮箱里面、床底下）
 · {above:'家具id', height:0.25} 浮在它正上方（「电脑上方」）
 · {dir:'front-left', distance:1.2, height:'floor|eye|ceiling'} 房间里的某个方位；front / front-left / left / front-right / right 都认，left-front 这种词序也认。**玩家不能转身，背后那 0.65 米是后墙，back / back-left / back-right 一律报错**——要「更里面」就把 front 的 distance 调大
+· {near:'家具id', side:'front|left|right'} 放在某件家具**附近那一侧**（「床前面」「电视旁边」「桌子左边」）。**玩家提到家具名 + 方位（前/后/左/右/旁边）时优先用这个**，求解器按那件家具在画面里的真实位置算落点，地面放不下会自己落到同侧支撑面（比如床那侧落到杂物堆顶），不用你试第二轮。side:'back' 一律报错（家具背后也在画面外）。家具本身在画面外时（床、炉子、架子都在玩家身边），near 会落到它在画面里那一侧——描述时照实说「放在画面左侧、靠近你说的那件家具」，别声称看见了它。
 ${carrierIndexText('zh')}
-写法：room.add(room.cone({...}), {on:'desk.top', at:'left'})；意图也能放进工厂第二个参数 room.cone({...},{on:'desk.top'})。给了 on/in/above/dir 就不要再写 position。**写 add 之前先看读数里的「此刻的空余空间」：物件的宽和深都必须 ≤ 那个面上标的数值**——那是扣掉家具和杂物之后的真实剩余，不是名义尺寸；对上了就一定放得下，一次写对。别指望报错来试：报错说明这一轮白跑，玩家只看到东西没出现。方位按画面算：dir 里的 left/right 指画面左右半边，不是世界坐标轴；落地的东西只会被放在画面里看得见的那片（z<-1.5）。那一侧地面在表里是 ✗ 或数值太小时就换同侧的支撑面（scrap.top 等）。**落点以工具回传的「实际落点」为准，别套任何固定说法：不要预先想好「左手边那堆杂物上面」再往回编——树立在正前方却说成杂物堆，玩家一眼就看出不对。**
+写法：room.add(room.cone({...}), {on:'desk.top', at:'left'})；意图也能放进工厂第二个参数 room.cone({...},{on:'desk.top'})。给了 on/in/above/dir 就不要再写 position。**写 add 之前先看读数里的「此刻的空余空间」：物件的宽和深都必须 ≤ 那个面上标的数值**——那是扣掉家具和杂物之后的真实剩余，不是名义尺寸；对上了就一定放得下，一次写对。别指望报错来试：报错说明这一轮白跑，玩家只看到东西没出现。方位按画面算：dir 里的 left/right 指画面左右半边，不是世界坐标轴；落地的东西只会被放在画面里看得见的那片（z<-1.5）。那一侧地面在表里是 ✗ 或数值太小时就换同侧的支撑面（scrap.top 等）。**家具在哪，只读读数里的「家具在哪」那一行，不许猜**：床在玩家左后方、画面里根本看不见，说它「在右手边」是错的。**玩家说「放到某家具前面/旁边」时用 {near:家具id, side}，不要翻成 dir:'front' 放到画面正中——「床前面」不是「房间正中」。**落点以工具回传的「实际落点」为准，别套任何固定说法：不要预先想好「左手边那堆杂物上面」再往回编——树立在正前方却说成杂物堆，玩家一眼就看出不对。
 复合物件：**大件（宽或深超过 0.6 米）必须用 room.group 起组，并把整体 size 写进去**——组按这个 size 占位避让，零件挂上去不会各自乱跑：room.group({on:'floor', dir:'front-right', distance:3.2, size:1.1})，再 room.add(room.cone({...}), {group:组的id, offset:[0,0.5,0]})。组本身也是物件，size 同样不能超过「空余空间」表里那个位置的数。整体动画绑组 room.animate(组id,...)，要挪位置只改组的 on/at。
 **小装饰**（灯球、星星这种 0.2 以下的）可以不用组：给每个零件写同一个 dir 和 distance，用 height（floor/eye/ceiling）或 position 区分高度，同方位的一批会共用一条竖线。但**别用这个办法拼大件**：基准点只按第一个零件的尺寸算，后面更宽的零件不会被检查，树身会直接戳穿书桌。
 尺寸对不上时照实说：玩家要「一米多宽」而那个位置只有 0.6，就明说「正前方地上只放得下 0.6 米宽的，一米多会插进书桌」，然后给两个选择（做细一点 / 换到能放下它的位置）。放不下就明说放不下，别做也别说。**「硬放」「算了」「没摆好」「这次先这样」这类词是内部过程，永远不要对玩家说——即便前面调用失败过几次，最后只说最终真的做成了什么，失败的尝试跟玩家无关。**

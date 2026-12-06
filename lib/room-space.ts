@@ -7,7 +7,7 @@
  * 不再维护手写的坐标清单——那张表迟早会和真实几何对不上。
  */
 import type { Locale } from '@/config/site';
-import { ROOM_BOUNDS, VIEW, carrierIndexText, carriers, viewText } from './scene-manifest';
+import { ROOM_BOUNDS, VIEW, carrierIndexText, carriers, furnitureBearingText, viewText } from './scene-manifest';
 import { maxSquareOn } from './placement-solver';
 
 export type Triple = [number, number, number];
@@ -163,6 +163,7 @@ export function roomMapText(locale: Locale): string {
       ? `注意：id 里的 back/front 是坐标命名，和玩家的感受相反——${WALLS.facing.id} 是玩家面前的墙，${WALLS.behind.id} 才是玩家身后的墙。玩家说「身后的墙」一律指 ${WALLS.behind.id}，不是 ${WALLS.facing.id}，更不是右边的 ${WALLS.right.body}。`
       : `Careful: the id suffix back/front follows coordinates, NOT the visitor's feelings — ${WALLS.facing.id} is the wall the visitor faces, ${WALLS.behind.id} is the wall behind them. When the visitor says "the wall behind me", that always means ${WALLS.behind.id}, never ${WALLS.facing.id} and never the right-side ${WALLS.right.body} wall.`,
     zones(zh),
+    furnitureBearingText(locale),
     carrierIndexText(locale),
     anchors(zh),
     wearHint(locale),

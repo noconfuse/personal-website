@@ -63,6 +63,15 @@ function pair(value: unknown): [number, number] | undefined {
  *   {dir:'front-left', distance:1.2} 房间里的某个方位
  */
 function placementIntent(opts: Record<string, unknown>): PlacementIntent | null {
+  if (typeof opts.near === 'string') {
+    const side = enumOpt(opts.side, ['front', 'left', 'right', 'back'] as const);
+    return {
+      near: opts.near,
+      side,
+      distance: opts.distance === undefined ? undefined : Number(opts.distance),
+      height: opts.height === 'eye' || opts.height === 'ceiling' ? opts.height : 'floor',
+    };
+  }
   if (typeof opts.on === 'string') {
     return { on: opts.on, at: spotWord(opts.at), offset: pair(opts.offset), gap: Number(opts.gap) || undefined };
   }
@@ -239,6 +248,8 @@ type IntentAnchor = { base: Triple; centerY: number };
  */
 function anchorKey(intent: PlacementIntent): string {
   if ('dir' in intent) return `dir:${intent.dir}:${intent.distance ?? 2.8}`;
+  // near 也要成组：树干/树身/星星写同一个 near，水平落点必须共用一根轴
+  if ('near' in intent) return `near:${intent.near}:${intent.side ?? 'front'}:${intent.distance ?? ''}`;
   return JSON.stringify(intent);
 }
 
@@ -248,6 +259,8 @@ function anchorKey(intent: PlacementIntent): string {
  */
 function needsLift(intent: PlacementIntent): boolean {
   if ('dir' in intent) return true;
+  // near 落到地面或某个支撑面，和 dir 一样求解器给的是底面锚点，要抬半个身高
+  if ('near' in intent) return true;
   if ('on' in intent) return findPart(intent.on)?.kind === 'support';
   return false;
 }

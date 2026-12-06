@@ -452,6 +452,12 @@ export function validateSceneResult(input: unknown, source: string, note = ''): 
     }
     // 挂到节点上：只认总表里的 id，写错就当普通房间物件，避免挂到不存在的对象上失控
     if (typeof item.attach === 'string' && sceneNode(item.attach)) desc.attach = item.attach;
+    // 放置元数据要透传：group 是零件局部坐标（落点回传必须排除，否则会把 [0,0.6,0] 当世界坐标说成「画面正中」）；
+    // parent / placedAt / moved 是求解器给的事实，回传给模型才能按实际落点说话。
+    if (typeof item.group === 'string' && seen.has(item.group)) desc.group = item.group;
+    if (typeof item.parent === 'string') desc.parent = item.parent;
+    if (typeof item.placedAt === 'string') desc.placedAt = item.placedAt;
+    if (item.moved === true) desc.moved = true;
     return desc;
   });
 

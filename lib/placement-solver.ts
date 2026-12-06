@@ -32,11 +32,16 @@ export type PlacedObject = {
 
 export type SpotWord = 'left' | 'right' | 'center' | 'front' | 'back';
 
+export type NearSide = 'front' | 'left' | 'right' | 'back';
+
 export type PlacementIntent =
   | { on: string; at?: SpotWord; offset?: [number, number]; gap?: number }
   | { in: string; at?: SpotWord; offset?: [number, number]; gap?: number }
   | { above: string; height?: number; offset?: [number, number] }
-  | { dir: string; distance?: number; height?: 'floor' | 'eye' | 'ceiling' };
+  /** sxOverride 是 near 内部换算出的精确画面列，外部写 dir 时不用管 */
+  | { dir: string; distance?: number; height?: 'floor' | 'eye' | 'ceiling'; sxOverride?: number }
+  /** 相对某件家具：「床前面」「电视旁边」。按家具在画面里的那一侧求解，不靠模型猜方位词 */
+  | { near: string; side?: NearSide; distance?: number; height?: 'floor' | 'eye' | 'ceiling' };
 
 export type Placement = {
   position: Triple;
@@ -264,6 +269,59 @@ function nearestFree(
 
 const round3 = (value: number) => Number(value.toFixed(3));
 
+/**
+ * 把「床前面 / 电视旁边」翻成画面列 + 进深。
+ *
+ * 难点：床、炉子这些家具自己就在画面外（贴着玩家身后），不能直接拿它的世界坐标当落点——
+ * 那样物件会消失。所以取「它在画面里的那一侧」作为落点列：
+ *   床在画面左外 → near bed 落在画面左侧（能看见的左边那片，杂物堆顶/左地面）；
+ *   电视在画面右 → near tv 落在画面右侧。
+ * 这样「床前面」既贴着床那侧，又真的进画面，而不是被模型翻译成 dir:'front' 放正中。
+ *
+ * 侧词只微调画面列：front 就用家具自己的列；left/right 再往左/右挪一列；
+ * back 交给调用方拒绝（玩家不能转身，家具背后同样看不见）。
+ */
+function resolveNear(
+  near: string,
+  side: NearSide | undefined,
+  requestedDistance: number | undefined,
+): { sx: number; distance: number; furnitureSide: 'left' | 'center' | 'right'; onScreen: boolean; label: string } {
+  const parts = PARTS.filter((p) => p.body === near || p.id === near);
+  if (!parts.length) {
+    throw new PlacementError(`找不到「${near}」这件家具。用 room.list() 看可寻址的家具 id。`);
+  }
+  let sxSum = 0;
+  let depthSum = 0;
+  let samples = 0;
+  let onScreen = false;
+  for (const part of parts) {
+    const [cx, cy, cz, w, h, d] = part.box;
+    for (const dx of [-1, 1]) for (const dy of [-1, 1]) for (const dz of [-1, 1]) {
+      const s = screenOf([cx + (dx * w) / 2, cy + (dy * h) / 2, cz + (dz * d) / 2]);
+      if (s.visible) onScreen = true;
+      if (s.depth > 0.06) { sxSum += s.x; depthSum += s.depth; samples += 1; }
+    }
+  }
+  if (!samples) throw new PlacementError(`「${near}」离玩家太近，画面里没有它的位置。`);
+  const rawSx = sxSum / samples;
+  const furnitureSide = rawSx < -0.3 ? 'left' : rawSx > 0.3 ? 'right' : 'center';
+  // 家具在画面外时 rawSx 可能是 -3.1，夹到 ±0.85（贴边会被切一半）
+  let sx = Math.max(-0.85, Math.min(0.85, rawSx));
+  if (side === 'left') sx = Math.max(-0.85, sx - 0.4);
+  if (side === 'right') sx = Math.min(0.85, sx + 0.4);
+  if (side === 'back') {
+    throw new PlacementError(
+      `「${near}背后」放不了：视角固定朝前，家具背后那块和玩家身后一样在画面外。`
+      + `想放在它旁边用 {near:'${near}', side:'left'|'right'}，想更靠里用 {near:'${near}', side:'front'}。`,
+    );
+  }
+  // 家具本身就在画面外时，别顺着它的进深（0.9米）算——那片地面在画面下缘外。
+  const visibleDepth = Math.max(2.8, minDepthToSee(0));
+  const distance = requestedDistance ?? (onScreen ? Math.max(visibleDepth, depthSum / samples) : visibleDepth);
+  const label = `${near}-${side ?? 'front'}`;
+  return { sx, distance, furnitureSide, onScreen, label };
+}
+
 /** maxSquareOn 的结果缓存：固定家具不变，算一次就够 */
 const squareCache = new Map<string, number>();
 
@@ -335,11 +393,38 @@ export function solvePlacement(
    */
   anchor: 'center' | 'bottom' = 'center',
 ): Placement {
+  /* ---- 相对家具：「床前面」「电视旁边」→ 该家具在画面里的那一侧 ---- */
+  // 复用 dir 的可见性求解，只是方位词由家具真实位置算出来，而不是让模型猜。
+  if ('near' in intent) {
+    const resolved = resolveNear(intent.near, intent.side, intent.distance);
+    const derived: PlacementIntent = {
+      dir: 'front',
+      sxOverride: resolved.sx,
+      distance: resolved.distance,
+      height: intent.height,
+    };
+    let nearSolved: Placement;
+    try {
+      nearSolved = solvePlacement(derived, fp, placed, anchor);
+    } catch (err) {
+      // 家具那一侧的地面常被杂物堆占着。别把「放不下」甩给模型让它再猜一轮——
+      // 直接落到同侧可用的支撑面（左边杂物堆顶、右边电视顶、中间桌面）。
+      // 用户说过：能不能放取决于空间有没有，不是平面位置；杂物上方照样能堆。
+      if (!(err instanceof PlacementError)) throw err;
+      const carrier = resolved.sx < -0.15 ? 'scrap.top' : resolved.sx > 0.15 ? 'tv.top' : 'desk.top';
+      const part = findPart(carrier);
+      if (!part || fp.w > part.box[3] - 0.04 || fp.d > part.box[5] - 0.04) throw err;
+      nearSolved = solvePlacement({ on: carrier, at: 'center' }, fp, placed, anchor);
+    }
+    return { ...nearSolved, at: resolved.label };
+  }
+
   /* ---- 自由方位：画面左边那片空地 ---- */
   if ('dir' in intent) {
     const dir = normalizeDirection(intent.dir);
     if (!dir) throw new PlacementError(`方位「${intent.dir}」认不出来。可用：front/back/left/right 及其组合，如 front-left。`);
-    const spec = DIRECTIONS[dir];
+    // near 已经把家具位置换算成精确画面列，直接用它，不再套固定方位词
+    const spec = intent.sxOverride === undefined ? DIRECTIONS[dir] : { sx: intent.sxOverride };
     // 视角是固定朝前的第一人称：相机钉在 (0,1.5,1.9)，只能随指针轻微晃动，
     // 玩家不会「转身」。身后那 0.65 米是后墙本身，放什么都永远看不见——
     // 以前这里放行（"转身能看见"），结果就是玩家说的「房间里根本没有」。
