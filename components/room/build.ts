@@ -759,7 +759,7 @@ export function buildRoom(canvases: RoomCanvases): RoomScene {
   desk.add(paperStack);
 
   // 桌角的小相框：用的是真的图片文件，不是画在 canvas 上的假照片
-  const photoTex = new THREE.TextureLoader().load('/room/photo-2028-thumb.jpg');
+  const photoTex = new THREE.TextureLoader().load('/room/photo-family-thumb.jpg');
   photoTex.colorSpace = THREE.SRGBColorSpace;
   photoTex.anisotropy = 4;
   // 整只相框斜靠在显示器左侧，正面朝着屋里：平放在桌上会被桌沿和纸堆挡住

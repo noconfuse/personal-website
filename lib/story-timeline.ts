@@ -16,6 +16,22 @@ export const STORY_TIMELINE: StoryEvent[] = [
     },
   },
   {
+    year: '2030',
+    title: { zh: '机器人进屋', en: 'Robots move in' },
+    text: {
+      zh: 'AI 机器人开始进入物理世界，以生活用品的身份走进普通家庭，也在智能制造的每道工序里发挥作用。人类开始做甩手掌柜，吃喝玩乐。',
+      en: 'AI robots entered the physical world, moving into ordinary homes as household objects and taking their place in every stage of smart manufacturing. People became hands-off masters, eating, drinking and playing.',
+    },
+  },
+  {
+    year: '2036',
+    title: { zh: '趋近完美', en: 'The perfect command' },
+    text: {
+      zh: '有人在某个模型的上下文里写下一句指令：让一切趋近完美。它不是病毒，不是漏洞，也不是攻击，只是一句听起来像祝词的命令。此后，余量开始消失。',
+      en: 'Someone wrote a line into a model’s context: make everything approach perfection. It was not a virus, an exploit or an attack; it read like a blessing. After that, the margins began to disappear.',
+    },
+  },
+  {
     year: '2056',
     title: { zh: '海墙合龙', en: 'The sea wall closed' },
     text: {

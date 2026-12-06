@@ -1361,7 +1361,7 @@ export default function RoomExperience({
         return (
           <>
             <h2>{panels.photo.heading}</h2>
-            <img className="room-focus-photo" src="/room/photo-2028-thumb.jpg" alt={copy.labels.photo} />
+            <img className="room-focus-photo" src="/room/photo-family-thumb.jpg" alt={copy.labels.photo} />
             <p className="room-panel-lead">{panels.photo.body}</p>
           </>
         );
